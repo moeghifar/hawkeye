@@ -1,0 +1,49 @@
+name: hawkeye
+
+# Parser engine for hawkeye. See docs/03_running_the_stack.md.
+
+services:
+  liteparse:
+    image: ghcr.io/run-llama/liteparse-server:main@sha256:fdc2a40d68a0e38c0bc9c304e8ef534ad03cd62abf83a18f454b0fa4ba217ac4
+    ports:
+      - "5707:5707"
+    volumes:
+      - ./integrations/liteparse/imagemagick/policy.xml:/etc/ImageMagick-6/policy.xml:ro
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('net').connect(5707,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    depends_on:
+      paddle-ocr:
+        condition: service_healthy
+    restart: unless-stopped
+
+  paddle-ocr:
+    build:
+      context: https://github.com/run-llama/liteparse.git#main:ocr/paddleocr
+    ports:
+      - "8829:8829"
+    environment:
+      PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT: "False"
+    volumes:
+      - paddle-models:/root/.paddlex
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8829/health',timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+
+volumes:
+  paddle-models:

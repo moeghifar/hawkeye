@@ -1,0 +1,6 @@
+.specify
+backlog/
+.env
+storage/
+*.db
+.claude
