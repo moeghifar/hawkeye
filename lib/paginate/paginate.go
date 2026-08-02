@@ -42,8 +42,8 @@ func (o *Offset) Normalize() {
 // filters by design — the keyset is only stable over an unfiltered ordering.
 type Cursor struct {
 	// After is the position to resume from; zero value means "first page".
-	After     *Position
-	Limit     int
+	After *Position
+	Limit int
 }
 
 // Position is one keyset coordinate.

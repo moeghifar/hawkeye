@@ -1,14 +1,8 @@
-name: hawkeye
-
-# Parser engine for hawkeye. See docs/03_running_the_stack.md.
-
 services:
   liteparse:
     image: ghcr.io/run-llama/liteparse-server:main@sha256:fdc2a40d68a0e38c0bc9c304e8ef534ad03cd62abf83a18f454b0fa4ba217ac4
     ports:
       - "5707:5707"
-    volumes:
-      - ./integrations/liteparse/imagemagick/policy.xml:/etc/ImageMagick-6/policy.xml:ro
     healthcheck:
       test:
         - CMD

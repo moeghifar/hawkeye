@@ -5,8 +5,8 @@ import (
 	"io"
 
 	"github.com/moeghifar/hawkeye/lib/paginate"
-	docrepo "github.com/moeghifar/hawkeye/module/docs/repository/doc"
 	"github.com/moeghifar/hawkeye/module/docs/entity"
+	docrepo "github.com/moeghifar/hawkeye/module/docs/repository/doc"
 )
 
 // UploadInput carries an upload without binding the domain to multipart. Open

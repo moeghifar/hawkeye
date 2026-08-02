@@ -147,12 +147,11 @@ parse pays the download again.
 
 ## Moving to Kubernetes
 
-Your team converts this to a chart. Four things do not translate directly:
+Your team converts this to a chart. Three things do not translate directly:
 
 | Compose | Kubernetes |
 |---|---|
 | `build:` for `paddle-ocr` | Build in CI, push to your registry, reference by tag ([02](02_running_paddleocr.md#it-is-built-not-pulled)) |
-| `policy.xml` bind mount | ConfigMap mounted at `/etc/ImageMagick-6/policy.xml` — **easy to lose; only fails on image inputs** |
 | `paddle-models` volume | PVC, or accept a re-download per pod start |
 | `depends_on: healthy` | No equivalent — use readiness probes and let liteparse retry |
 

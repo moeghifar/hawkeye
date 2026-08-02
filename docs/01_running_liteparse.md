@@ -80,8 +80,9 @@ docker run --rm -p 5707:5707 \
 curl -X POST "http://localhost:5707/parse?markdown=true" -F "file=@doc.pdf"
 ```
 
-Image inputs additionally need the ImageMagick policy mount — see
-[05 · Troubleshooting](05_troubleshooting.md#every-image-parse-fails-with-an-imagemagick-policy-error).
+Note that direct image uploads (PNG/JPG) return 500 on this version — see
+[05 · Troubleshooting](05_troubleshooting.md#known-limitation-direct-image-uploads-pngjpg-return-500).
+PDFs and Office documents are unaffected.
 
 ---
 

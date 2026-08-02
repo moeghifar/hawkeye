@@ -1,6 +1,9 @@
 .specify
 backlog/
 .env
-storage/
+# Runtime upload directory (STORAGE_LOCAL_PATH). Anchored to the repo root on
+# purpose: an unanchored "storage/" also matches the infra/storage source
+# package, which silently un-tracked it and lost it on a branch switch.
+/storage/
 *.db
 .claude

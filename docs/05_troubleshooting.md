@@ -4,31 +4,43 @@ Failures we have actually hit, with the exact error text. Search for the string 
 
 ---
 
-## Every image parse fails with an ImageMagick policy error
+## Known limitation: direct image uploads (PNG/JPG) return 500
 
 ```
-convert: attempt to perform an operation not allowed by the security policy `constitute.c'
-@ error/constitute.c/IsCoderAuthorized
+Error: conversion error: Command failed: convert: attempt to perform an operation
+not allowed by the security policy `PDF' @ error/constitute.c/IsCoderAuthorized/426
 ```
 
-**Cause.** liteparse wraps image inputs into a PDF before OCR, but the Debian base ships a
-hardened ImageMagick policy that denies the PDF coder outright.
+**Cause.** liteparse 2.4.0 converts image inputs to PDF by shelling out to ImageMagick, and the
+Debian base ships a hardened policy that denies the PDF coder outright. The compose file follows
+upstream's example, which does not override that policy.
 
-**Fix.** The compose file mounts a policy that re-enables PDF read/write (PS/EPS/XPS stay
-disabled):
+**Scope — this only affects images uploaded directly.** PDFs and Office documents parse
+normally, and OCR of scanned *pages inside a PDF* is unaffected, because those are rasterised
+internally rather than converted by ImageMagick. `POST /screenshots` is also unaffected.
 
-```yaml
-volumes:
-  - ./integrations/liteparse/imagemagick/policy.xml:/etc/ImageMagick-6/policy.xml:ro
+**Workarounds today:**
+
+- Convert images to PDF before upload (one-page PDF wrapper), then parse that.
+- Or mount a permissive policy at `/etc/ImageMagick-6/policy.xml` re-enabling PDF read/write.
+  Verified to fix it — the same image, run with and without such a mount, parsing one PNG:
+
+  ```
+  WITH policy override    -> HTTP 200 OK
+  WITHOUT policy override -> HTTP 500 (the error above)
+  ```
+
+**The real fix is a version bump.** liteparse ≥ 2.8.0 converts images to PDF natively in Rust and
+drops the ImageMagick dependency entirely. The build currently resolves **2.4.0**:
+
+```bash
+docker compose exec liteparse \
+  node -e "console.log(require('/app/node_modules/@llamaindex/liteparse/package.json').version)"
 ```
 
-**In Kubernetes this must become a ConfigMap** mounted at the same path. It is the single
-easiest thing to lose in the chart conversion, and it fails *only* on image inputs — PDFs keep
-working, so the gap can ship unnoticed.
-
-> Upstream notes that liteparse ≥ 2.8.0 converts images to PDF natively in Rust and no longer
-> needs ImageMagick. The pinned server image still hits this, so the mount stays until a version
-> bump is verified to make it unnecessary.
+Re-check after any rebuild — once it crosses 2.8.0 this limitation disappears with no config
+change. Upstream's `package.json` declares `"@llamaindex/liteparse": "^2.4.0"`, so a rebuild with
+a refreshed lockfile is what moves it.
 
 ---
 
