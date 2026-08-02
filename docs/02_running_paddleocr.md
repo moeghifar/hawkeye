@@ -34,7 +34,7 @@ Upstream publishes **no OCR image** — `.github/workflows/ocr_servers.yml` only
 There is nothing on GHCR to pull, so the compose file builds from the git subdirectory:
 
 ```yaml
-paddle-ocr:
+hawkeye-paddleocr:
   build:
     context: https://github.com/run-llama/liteparse.git#main:ocr/paddleocr
 ```
@@ -43,9 +43,9 @@ paddle-ocr:
 Build it once in CI and push to your own registry:
 
 ```bash
-docker build -t registry.example.com/hawkeye/paddle-ocr:2026-08-02 \
+docker build -t registry.example.com/hawkeye/hawkeye-paddleocr:2026-08-02 \
   https://github.com/run-llama/liteparse.git#main:ocr/paddleocr
-docker push registry.example.com/hawkeye/paddle-ocr:2026-08-02
+docker push registry.example.com/hawkeye/hawkeye-paddleocr:2026-08-02
 ```
 
 Pin a date or commit tag, not `latest` — the upstream subdirectory tracks `main`.
@@ -97,23 +97,29 @@ One field, sent by whoever calls `/parse`:
 ```json
 {
   "ocrEnabled": true,
-  "ocrServerUrl": "http://paddle-ocr:8829/ocr",
+  "ocrServerUrl": "http://hawkeye-paddleocr:8829/ocr",
   "ocrLanguage": "en"
 }
 ```
 
 ```bash
 curl -X POST "http://localhost:5707/parse?markdown=true" \
-  -F "file=@scan.png" \
-  -F 'config={"ocrEnabled":true,"ocrServerUrl":"http://paddle-ocr:8829/ocr","ocrLanguage":"en"}'
+  -F "file=@scan.pdf" \
+  -F 'config={"ocrEnabled":true,"ocrServerUrl":"http://hawkeye-paddleocr:8829/ocr","ocrLanguage":"en"}'
 ```
 
-Two things people get wrong:
+Three things people get wrong:
 
-1. **Use the compose service name** (`http://paddle-ocr:8829/ocr`), not `localhost` — liteparse
+1. **Use the compose service name** (`http://hawkeye-paddleocr:8829/ocr`), not `localhost` — liteparse
    resolves it from inside its own container.
-2. **Omitting `ocrServerUrl` is not an error.** liteparse silently falls back to bundled
-   Tesseract and reports success. If OCR quality regresses, check this field first.
+2. **Omitting `ocrServerUrl` is not an error.** liteparse falls back to bundled Tesseract. That
+   either quietly lowers quality, or fails the whole parse with a 500 when Tesseract cannot
+   download its language data
+   ([05](05_troubleshooting.md#parse-returns-500-internal-server-error-on-a-scanned-document)).
+3. **Send liteparse a PDF, not a PNG.** Direct image uploads to `/parse` return 500 on the
+   version we run ([05](05_troubleshooting.md#known-limitation-direct-image-uploads-pngjpg-return-500)).
+   PaddleOCR's own `/ocr` endpoint takes images directly — that is a different service and
+   unaffected.
 
 ### The language gotcha
 
@@ -165,7 +171,7 @@ environment:
 
 This is **not optional** on affected CPUs. Without it the container reports healthy while every
 `/ocr` returns 500. See
-[05 · Troubleshooting](05_troubleshooting.md#paddle-ocr-is-healthy-but-every-ocr-returns-500).
+[05 · Troubleshooting](05_troubleshooting.md#the-ocr-sidecar-is-healthy-but-every-ocr-returns-500).
 
 ---
 

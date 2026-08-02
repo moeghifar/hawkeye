@@ -10,20 +10,24 @@ a `curl`, not a Go service on top of them.
 ## What compose starts
 
 ```
-┌──────────────┐        ┌──────────────┐
-│  liteparse   │───────▶│  paddle-ocr  │
-│  :5707       │  /ocr  │  :8829       │
-└──────────────┘        └──────────────┘
-   pulled, pinned          built from git
+┌─────────────────────┐        ┌─────────────────────┐
+│  hawkeye-liteparse  │───────▶│  hawkeye-paddleocr  │
+│  :5707              │  /ocr  │  :8829              │
+└─────────────────────┘        └─────────────────────┘
+     pulled, pinned                 built from git
 ```
 
 | Service | Image | Ports | State |
 |---|---|---|---|
-| `liteparse` | `ghcr.io/run-llama/liteparse-server:main@sha256:fdc2a40d…` | 5707 | stateless |
-| `paddle-ocr` | built from `liteparse.git#main:ocr/paddleocr` | 8829 | `paddle-models` volume |
+| `hawkeye-liteparse` | `ghcr.io/run-llama/liteparse-server:main@sha256:fdc2a40d…` | 5707 | stateless |
+| `hawkeye-paddleocr` | built from `liteparse.git#main:ocr/paddleocr` | 8829 | `paddle-models` volume |
 
-No `.env`, no secrets, no database. `liteparse` waits for `paddle-ocr` to be **healthy** before
-starting, so a cold `up` is ordered correctly.
+No `.env`, no secrets, no database. `hawkeye-liteparse` waits for `hawkeye-paddleocr` to be
+**healthy** before starting, so a cold `up` is ordered correctly.
+
+Both set `container_name`, so the container and the service share one name — that name is also
+the DNS hostname inside the compose network, which is why `ocrServerUrl` below is
+`http://hawkeye-paddleocr:8829/ocr`.
 
 ---
 
@@ -34,22 +38,22 @@ docker compose up -d
 docker compose ps
 ```
 
-First run builds `paddle-ocr` (~3.8 GB, several minutes) and pulls `liteparse` (~962 MB).
-Wait for **both** to report `(healthy)`:
+First run builds `hawkeye-paddleocr` (~3.8 GB, several minutes) and pulls `hawkeye-liteparse`
+(~962 MB). Wait for **both** to report `(healthy)`:
 
 ```
-NAME                   SERVICE      STATUS
-hawkeye-liteparse-1    liteparse    Up 40 seconds (healthy)
-hawkeye-paddle-ocr-1   paddle-ocr   Up 50 seconds (healthy)
+NAME                SERVICE             STATUS
+hawkeye-liteparse   hawkeye-liteparse   Up 5 seconds (healthy)
+hawkeye-paddleocr   hawkeye-paddleocr   Up 16 seconds (healthy)
 ```
 
-`healthy` for `paddle-ocr` means the process is up — **not** that models are downloaded. The
-first OCR request still pays that cost.
+`healthy` for `hawkeye-paddleocr` means the process is up — **not** that models are downloaded.
+The first OCR request still pays that cost.
 
 Watch progress:
 
 ```bash
-docker compose logs -f paddle-ocr
+docker compose logs -f hawkeye-paddleocr
 ```
 
 ---
@@ -61,10 +65,21 @@ Run these in order; each proves one link in the chain.
 ### 1. liteparse is listening
 
 ```bash
-curl -sf -X POST "http://localhost:5707/parse?text=true" -F "file=@any.pdf" | head -c 200
+curl -sf -X POST "http://localhost:5707/parse?text=true" -F "file=@any.pdf" \
+  -F 'config={"ocrEnabled":false}' | head -c 200
 ```
 
-Text back = the parser works. There is no `/health` to curl ([01](01_running_liteparse.md#endpoints)).
+`curl -sf` exiting 0 means the server answered `200` — that is the liveness signal. There is no
+`/health` to curl ([01](01_running_liteparse.md#endpoints)).
+
+Use a **digital** PDF here and you also get text back. A *scanned* PDF correctly returns an
+empty body, because `ocrEnabled:false` disables the only thing that could read it — that is a
+pass, not a failure.
+
+`ocrEnabled:false` keeps this a pure liveness check. Without it, OCR is on by default and a
+scanned PDF would try bundled Tesseract, which downloads language data from GitHub at request
+time and 500s on a container without egress
+([05](05_troubleshooting.md#parse-returns-500-internal-server-error-on-a-scanned-document)).
 
 ### 2. PaddleOCR is listening
 
@@ -80,36 +95,32 @@ curl -s -X POST http://localhost:5707/is-complex -F "file=@scan.pdf" | jq '.page
 
 ### 4. The full OCR path — the one that matters
 
+Use a **scanned PDF** (one whose pages are page-sized images). Step 3 tells you if you have one:
+`needsOcr: true` with `reasons: ["scanned"]`.
+
 ```bash
-curl -X POST "http://localhost:5707/parse?markdown=true" \
-  -F "file=@scan.png" \
-  -F 'config={"ocrEnabled":true,"ocrServerUrl":"http://paddle-ocr:8829/ocr","ocrLanguage":"en"}'
+curl -X POST "http://localhost:5707/parse?text=true" \
+  -F "file=@scan.pdf" \
+  -F 'config={"ocrEnabled":true,"ocrServerUrl":"http://hawkeye-paddleocr:8829/ocr","ocrLanguage":"en"}'
 ```
 
 Then confirm PaddleOCR — not bundled Tesseract — did the work:
 
 ```bash
-docker compose logs paddle-ocr | grep "POST /ocr"
-# paddle-ocr-1 | INFO: 192.168.0.5:53116 - "POST /ocr HTTP/1.1" 200 OK
+docker compose logs hawkeye-paddleocr | grep "POST /ocr"
+# hawkeye-paddleocr  | INFO:  192.168.0.3:53348 - "POST /ocr HTTP/1.1" 200 OK
 ```
 
 **No `POST /ocr` line means `ocrServerUrl` didn't reach liteparse** and you silently got
-Tesseract output. That log line is the only proof.
+Tesseract output — or the request failed. That log line is the only proof.
 
-### No scanned document handy?
+> Do **not** verify with a bare `.png` / `.jpg`: direct image uploads return 500 on this version
+> ([05](05_troubleshooting.md#known-limitation-direct-image-uploads-pngjpg-return-500)). Scanned
+> pages *inside* a PDF are fine — they are rasterised internally rather than converted.
 
-Make one from any PDF — render a page to PNG and feed it back. A raster has no text layer, so
-parsing it *must* go through OCR:
-
-```bash
-curl -s -X POST "http://localhost:5707/screenshots?pages=1" -F "file=@any.pdf" \
-  | head -1 | jq -r .data | base64 -d > page1.png
-curl -X POST "http://localhost:5707/parse?markdown=true" -F "file=@page1.png" \
-  -F 'config={"ocrEnabled":true,"ocrServerUrl":"http://paddle-ocr:8829/ocr","ocrLanguage":"en"}'
-```
-
-This is exactly how the stack was verified: `/screenshots` → `/is-complex`
-(`needsOcr=true, reasons=["scanned"]`) → `/parse` returning 5289 characters of OCR text.
+This is exactly how the stack was verified: `/is-complex` returning
+`{"needsOcr":true,"reasons":["scanned"]}`, then `/parse` returning **6464 characters** of OCR
+text with a matching `POST /ocr 200 OK` in the sidecar log.
 
 ---
 
@@ -133,15 +144,34 @@ Details in [04 · Running hawkeye](04_running_hawkeye.md).
 ## Everyday operations
 
 ```bash
-docker compose logs -f liteparse          # follow one service
-docker compose restart liteparse          # restart without touching OCR models
-docker compose down                       # stop; keeps the model volume
-docker compose down -v                    # also delete models — forces a re-download
+docker compose logs -f hawkeye-liteparse      # follow one service
+docker compose restart hawkeye-liteparse      # restart without touching OCR models
+docker compose down                           # stop; keeps the model volume
+docker compose down -v                        # also delete models — forces a re-download
 docker compose pull && docker compose up -d   # after changing the pinned digest
 ```
 
 `docker compose down -v` is the expensive one: it throws away the PaddleOCR models and the next
 parse pays the download again.
+
+---
+
+## A note on exposure
+
+Neither service has authentication, and the published image has **no rate limiting**
+([01](01_running_liteparse.md#two-things-to-know-about-the-published-rest-image)). Anyone who can
+reach `:5707` can submit arbitrary documents and spend your OCR capacity.
+
+The compose file publishes both ports to the host for local development. For anything shared,
+either drop the `ports:` entries so the services are reachable only on the compose network — the
+only client is hawkeye, which resolves them by service name — or bind them to loopback:
+
+```yaml
+ports:
+  - "127.0.0.1:5707:5707"
+```
+
+In Kubernetes, use ClusterIP services and no Ingress.
 
 ---
 
@@ -151,7 +181,7 @@ Your team converts this to a chart. Three things do not translate directly:
 
 | Compose | Kubernetes |
 |---|---|
-| `build:` for `paddle-ocr` | Build in CI, push to your registry, reference by tag ([02](02_running_paddleocr.md#it-is-built-not-pulled)) |
+| `build:` for `hawkeye-paddleocr` | Build in CI, push to your registry, reference by tag ([02](02_running_paddleocr.md#it-is-built-not-pulled)) |
 | `paddle-models` volume | PVC, or accept a re-download per pod start |
 | `depends_on: healthy` | No equivalent — use readiness probes and let liteparse retry |
 

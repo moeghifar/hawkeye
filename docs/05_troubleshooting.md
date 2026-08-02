@@ -34,7 +34,7 @@ internally rather than converted by ImageMagick. `POST /screenshots` is also una
 drops the ImageMagick dependency entirely. The build currently resolves **2.4.0**:
 
 ```bash
-docker compose exec liteparse \
+docker compose exec hawkeye-liteparse \
   node -e "console.log(require('/app/node_modules/@llamaindex/liteparse/package.json').version)"
 ```
 
@@ -44,7 +44,7 @@ a refreshed lockfile is what moves it.
 
 ---
 
-## paddle-ocr is healthy but every /ocr returns 500
+## The OCR sidecar is healthy but every /ocr returns 500
 
 ```
 NotImplementedError: (Unimplemented) ConvertPirAttribute2RuntimeAttribute
@@ -84,13 +84,13 @@ The HTTP response body is a generic `Internal Server Error` HTML page — the re
 in the container log:
 
 ```bash
-docker compose logs liteparse | grep -i ocr
+docker compose logs hawkeye-liteparse | grep -i ocr
 ```
 
 **Fix.** Route OCR to the PaddleOCR sidecar, which needs no download at parse time:
 
 ```bash
--F 'config={"ocrEnabled":true,"ocrServerUrl":"http://paddle-ocr:8829/ocr","ocrLanguage":"en"}'
+-F 'config={"ocrEnabled":true,"ocrServerUrl":"http://hawkeye-paddleocr:8829/ocr","ocrLanguage":"en"}'
 ```
 
 Other options, in order of preference:
@@ -109,7 +109,7 @@ depends on a runtime download from the public internet, on every cold container.
 bundled Tesseract, succeeds, and reports nothing. Proof lives in the OCR container's log:
 
 ```bash
-docker compose logs paddle-ocr | grep "POST /ocr"
+docker compose logs hawkeye-paddleocr | grep "POST /ocr"
 ```
 
 No line = PaddleOCR was never called.
@@ -124,7 +124,7 @@ The bundled server maps `eng → en`, but pass `en` (or `zh`, `ja`, …) explici
 PaddleOCR is downloading models on first use. Watch it:
 
 ```bash
-docker compose logs -f paddle-ocr
+docker compose logs -f hawkeye-paddleocr
 ```
 
 Models persist in the `paddle-models` volume. Note `docker compose down -v` deletes them and
@@ -192,7 +192,7 @@ upstream has shipped a broken `main` before.
 The image must contain LibreOffice. Confirm:
 
 ```bash
-docker compose exec liteparse soffice --version
+docker compose exec hawkeye-liteparse soffice --version
 # LibreOffice 7.4.7.2 40(Build:2)
 ```
 

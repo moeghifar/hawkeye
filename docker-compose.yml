@@ -1,5 +1,6 @@
 services:
-  liteparse:
+  hawkeye-liteparse:
+    container_name: hawkeye-liteparse
     image: ghcr.io/run-llama/liteparse-server:main@sha256:fdc2a40d68a0e38c0bc9c304e8ef534ad03cd62abf83a18f454b0fa4ba217ac4
     ports:
       - "5707:5707"
@@ -14,11 +15,12 @@ services:
       retries: 12
       start_period: 30s
     depends_on:
-      paddle-ocr:
+      hawkeye-paddleocr:
         condition: service_healthy
     restart: unless-stopped
 
-  paddle-ocr:
+  hawkeye-paddleocr:
+    container_name: hawkeye-paddleocr
     build:
       context: https://github.com/run-llama/liteparse.git#main:ocr/paddleocr
     ports:

@@ -34,10 +34,16 @@ Non-PDF inputs are converted to PDF first, then parsed through one pipeline.
 | Word | `.doc`, `.docx`, `.docm`, `.odt`, `.rtf`, `.pages` |
 | Presentations | `.ppt`, `.pptx`, `.pptm`, `.odp`, `.key` |
 | Spreadsheets | `.xls`, `.xlsx`, `.xlsm`, `.ods`, `.csv`, `.tsv`, `.numbers` |
-| Images | `.jpg`, `.jpeg`, `.png`, `.gif`, `.bmp`, `.tiff`, `.webp`, `.svg` |
+| Images ⚠️ | `.jpg`, `.jpeg`, `.png`, `.gif`, `.bmp`, `.tiff`, `.webp`, `.svg` |
 
 Office formats need LibreOffice, which **is** included in the image we run
-(LibreOffice 7.4.7.2, verified). Images are converted natively in Rust and then OCR'd.
+(LibreOffice 7.4.7.2, verified).
+
+> ⚠️ **Direct image uploads return 500 on the version we run.** liteparse 2.4.0 converts images
+> to PDF via ImageMagick, whose Debian policy blocks the PDF coder
+> ([05](05_troubleshooting.md#known-limitation-direct-image-uploads-pngjpg-return-500)).
+> Upstream fixed this in 2.8.0 by converting natively in Rust. Scanned pages *inside* a PDF are
+> unaffected — they never take that path — so the OCR examples below all work.
 
 ---
 
@@ -162,8 +168,8 @@ Route it to PaddleOCR instead:
 
 ```bash
 curl -X POST "http://localhost:5707/parse?markdown=true" \
-  -F "file=@scan.png" \
-  -F 'config={"ocrEnabled":true,"ocrServerUrl":"http://paddle-ocr:8829/ocr","ocrLanguage":"en"}'
+  -F "file=@scan.pdf" \
+  -F 'config={"ocrEnabled":true,"ocrServerUrl":"http://hawkeye-paddleocr:8829/ocr","ocrLanguage":"en"}'
 ```
 
 OCR runs **selectively** — only on text-sparse pages and embedded images — so a mostly-digital

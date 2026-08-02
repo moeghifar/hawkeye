@@ -31,7 +31,7 @@ required, and the parsed output lands in your own database in a shape you can qu
 ## Quick start
 
 ```bash
-docker compose up -d      # liteparse :5707 + paddle-ocr :8829 — no .env, no secrets
+docker compose up -d      # hawkeye-liteparse :5707 + hawkeye-paddleocr :8829 — no .env, no secrets
 go run . migration up     # migrations never run on boot
 go run . serve            # hawkeye on :8080
 ```
@@ -63,8 +63,9 @@ extension validation, offset + cursor pagination, soft delete, local storage, du
 migrations), and the parser engine — `/screenshots` → `/is-complex` → `/parse` with OCR through
 PaddleOCR, verified against the pinned upstream image.
 
-Not yet built: the `parses` module and table, the liteparse/OCR clients under `infra/`, the async
-parse worker, `STORAGE_TYPE=s3`, and the `/reasons` + `/prompts` features.
+Not yet built: the `parses` module and table, the liteparse client under
+`integrations/liteparse/`, the async parse worker, a `Dockerfile`, `STORAGE_TYPE=s3`, and the
+`/reasons` + `/prompts` features. (There is no OCR client — liteparse calls PaddleOCR itself.)
 
 ## Documentation
 

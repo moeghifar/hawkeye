@@ -85,8 +85,9 @@ curl "localhost:8080/docs?cursor=<cursor>"     # keyset on (created_at, id)
 curl localhost:8080/docs/<id>
 ```
 
-Upload is **idempotent by content**: files are hashed with SHA-256 and a duplicate returns the
-existing document rather than an error. Deletes are soft, and the uniqueness index applies to
+Upload is **idempotent by content**: files are hashed with SHA-256, and a duplicate returns
+`409 Conflict` whose body is the existing document — so a retry is safe and still gives you the
+id. Deletes soft-delete the row but **permanently remove the stored bytes**; the uniqueness index applies to
 live rows only — so a deleted document can be re-uploaded.
 
 Two pagination schemes exist and no third will be added: offset (max 10k) and cursor

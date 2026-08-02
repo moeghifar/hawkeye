@@ -18,8 +18,10 @@ Start here. The parser engine (liteparse + PaddleOCR) runs on its own and can be
 ## The short version
 
 ```bash
-docker compose up -d      # liteparse :5707 + paddle-ocr :8829
-curl -X POST "localhost:5707/parse?markdown=true" -F "file=@doc.pdf"
+docker compose up -d      # hawkeye-liteparse :5707 + hawkeye-paddleocr :8829
+
+curl -X POST "localhost:5707/parse?markdown=true" -F "file=@doc.pdf" \
+  -F 'config={"ocrEnabled":true,"ocrServerUrl":"http://hawkeye-paddleocr:8829/ocr","ocrLanguage":"en"}'
 ```
 
 That is a working document parser with OCR, with no hawkeye and no configuration.

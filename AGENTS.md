@@ -109,12 +109,11 @@ hawkeye is the document/resource bridge — it never OCRs anything itself; litep
 OCR server, so there is no OCR client in Go at all.
 
 Each third-party service gets one directory under `integrations/<tool>/` holding **everything**
-about it: the Go client, and any deploy assets the service needs (`liteparse` also carries the
-ImageMagick policy its container mounts). This is a deliberate divergence from mariana, which
-keeps sidecar clients in `infra/`: here `infra/` means resources hawkeye owns and operates (DB,
-object storage), `integrations/` means services it merely calls. Swapping one integration for
-another — or adding a second — must not touch anything outside its own directory and the
-repository that consumes it.
+about it: the Go client, plus any deploy asset that service needs. This is a deliberate
+divergence from mariana, which keeps sidecar clients in `infra/`: here `infra/` means resources
+hawkeye owns and operates (DB, object storage), `integrations/` means services it merely calls.
+Swapping one integration for another — or adding a second — must not touch anything outside its
+own directory and the repository that consumes it.
 
 Integrations are consumed only by a repository, and every response shape must be checked
 against upstream source before it is trusted. Runtime endpoints belong in `config`, never

@@ -31,6 +31,17 @@ it does nothing; no code reads it. This is deliberate on our side: caching belon
 `src/slim.ts` imports no limiter at all. Only hawkeye talks to liteparse on an internal network,
 so concurrency control belongs in hawkeye's worker (`numWorkers` also caps OCR fan-out).
 
+**3. It bundles `@llamaindex/liteparse` 2.4.0.** That matters for one thing: 2.4.0 still converts
+image inputs to PDF via ImageMagick, whose Debian policy blocks the PDF coder, so **direct
+PNG/JPG uploads return 500**
+([05](05_troubleshooting.md#known-limitation-direct-image-uploads-pngjpg-return-500)). PDFs,
+Office documents, and scanned pages inside PDFs are unaffected. Check it after any digest bump:
+
+```bash
+docker compose exec hawkeye-liteparse \
+  node -e "console.log(require('/app/node_modules/@llamaindex/liteparse/package.json').version)"
+```
+
 It **does** ship LibreOffice 7.4.7.2, ImageMagick, and libvips, so Office formats work.
 
 ### Don't build it yourself
