@@ -129,7 +129,7 @@ text with a matching `POST /ocr 200 OK` in the sidecar log.
 Only once the four checks pass:
 
 ```bash
-go run . migration up     # migrations never run on boot
+go run . db up     # migrations never run on boot
 go run . serve            # :8080
 curl localhost:8080/health
 ```

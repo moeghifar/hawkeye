@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/moeghifar/hawkeye/lib/httpsrv"
 	"github.com/moeghifar/hawkeye/lib/paginate"
 	"github.com/moeghifar/hawkeye/module/docs/entity"
 	docrepo "github.com/moeghifar/hawkeye/module/docs/repository/doc"
@@ -18,18 +19,18 @@ type api struct {
 	docs document.DocumentUsecase
 }
 
-// registerAPI mounts the /docs routes onto the shared Fiber app.
+// registerAPI mounts the /doc routes onto the shared Fiber app.
 func registerAPI(app *fiber.App, docs document.DocumentUsecase) {
 	h := &api{docs: docs}
 
-	group := app.Group("/docs")
+	group := app.Group("/doc")
 	group.Post("", h.upload)
 	group.Get("", h.list)
 	group.Get("/:id", h.getByID)
 	group.Delete("/:id", h.delete)
 }
 
-// upload handles POST /docs — multipart upload of a single document.
+// upload handles POST /doc — multipart upload of a single document.
 func (h *api) upload(c fiber.Ctx) error {
 	header, err := c.FormFile("file")
 	if err != nil {
@@ -62,7 +63,7 @@ func (h *api) upload(c fiber.Ctx) error {
 	}
 }
 
-// list handles GET /docs, serving either pagination mode. Passing `cursor` (or
+// list handles GET /doc, serving either pagination mode. Passing `cursor` (or
 // `paginate=cursor`) selects keyset mode, which accepts no filters.
 func (h *api) list(c fiber.Ctx) error {
 	if isCursorMode(c) {
@@ -169,5 +170,5 @@ func openerFor(header *multipart.FileHeader) func() (io.ReadCloser, error) {
 }
 
 func fail(c fiber.Ctx, status int, code, message string) error {
-	return c.Status(status).JSON(errorResponse{Error: code, Message: message})
+	return httpsrv.Fail(c, status, code, message)
 }

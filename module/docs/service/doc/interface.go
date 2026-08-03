@@ -37,4 +37,11 @@ type DocService interface {
 	ListOffset(ctx context.Context, filter docrepo.ListFilter, page paginate.Offset) (ListResult, error)
 	ListCursor(ctx context.Context, page paginate.Cursor) (CursorResult, error)
 	Delete(ctx context.Context, id string) error
+
+	// Parse lifecycle, driven by the parses module's worker.
+	ClaimForParsing(ctx context.Context, id string) (bool, error)
+	SetParseState(ctx context.Context, id string, state entity.ParseState) error
+	SetTotalPage(ctx context.Context, id string, total int) error
+	AdvanceParsed(ctx context.Context, id string, delta int) error
+	ResetStuckParsing(ctx context.Context) (int64, error)
 }

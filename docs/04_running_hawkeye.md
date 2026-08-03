@@ -10,7 +10,7 @@ Start the engine first ([03](03_running_the_stack.md)) — hawkeye is useless wi
 
 ```bash
 go build ./... && go vet ./...
-go run . migration up     # migrations NEVER run on boot — always explicit
+go run . db up     # migrations NEVER run on boot — always explicit
 go run . serve            # HTTP presenter on :8080
 ```
 
@@ -47,16 +47,21 @@ refuses to start.
 | `UPLOAD_ALLOWED_EXT` | `pdf,xlsx,docx,txt,pptx,csv,png,jpg,jpeg` | Validated on upload |
 | `LOG_LEVEL` | `info` | stdlib `slog` |
 | `LOG_FORMAT` | `json` | |
-
-`LITEPARSE_URL` and the OCR URL are **not in the config struct yet** — they arrive with the parse
-worker. Endpoints belong in config, never hardcoded in a client.
+| `LITEPARSE_URL` | `http://localhost:5707` | The parser service |
+| `LITEPARSE_OCR_SERVER_URL` | `http://hawkeye-paddleocr:8829/ocr` | Passed to liteparse, which dials it. Empty means bundled Tesseract |
+| `LITEPARSE_OCR_LANGUAGE` | `en` | PaddleOCR's code, not Tesseract's `eng` |
+| `LITEPARSE_TIMEOUT_SECONDS` | `3600` | Covers a whole batch; OCR of five pages takes minutes |
+| `LITEPARSE_NUM_WORKERS` | `4` | Caps OCR fan-out inside one request |
+| `LITEPARSE_BATCH_SIZE` | `5` | Pages per parse call |
+| `LITEPARSE_PARSE_DPI` | `150` | **Do not lower below 120** — see the note under the parse flow |
+| `LITEPARSE_SCREENSHOT_DPI` | `100` | Stored page image only; never OCR'd |
 
 ### PostgreSQL
 
 ```bash
 export DB_DRIVER=postgres
 export DB_DSN="postgres://user:pass@localhost:5432/hawkeye?sslmode=disable"
-go run . migration up
+go run . db up
 ```
 
 Both drivers must stay working. Every migration ships in `migrations/sqlite/` **and**
@@ -73,16 +78,34 @@ only produce `SQLITE_BUSY` under concurrent writes.
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/health` | Liveness + version |
-| `POST` | `/docs` | Upload (multipart `file`, optional `name`) |
-| `GET` | `/docs` | List — offset or cursor |
-| `GET` | `/docs/:id` | Detail + parse progress |
-| `DELETE` | `/docs/:id` | Soft delete |
+| `POST` | `/doc` | Upload (multipart `file`, optional `name`) |
+| `GET` | `/doc` | List — offset or cursor |
+| `GET` | `/doc/:id` | Detail + parse progress |
+| `DELETE` | `/doc/:id` | Soft delete |
+| `POST` | `/parse?docIds=a,b,c` | Queue documents for parsing; `202` immediately |
+| `GET` | `/parse/status?docsId=a,b` | Progress for one or many documents |
+| `GET` | `/parse?doc_id=a` | Pages of a document — offset or cursor |
+| `GET` | `/parse/:id` | One page |
+| `GET` | `/parse/:id/image` | Page render as `image/png` |
 
 ```bash
-curl -F "file=@invoice.pdf" localhost:8080/docs
-curl "localhost:8080/docs?page=1&limit=20"     # offset, capped at 10k
-curl "localhost:8080/docs?cursor=<cursor>"     # keyset on (created_at, id)
-curl localhost:8080/docs/<id>
+curl -F "file=@invoice.pdf" localhost:8080/doc
+curl "localhost:8080/doc?limit=20&offset=0"    # offset, capped at 10k
+curl "localhost:8080/doc?cursor=<cursor>"      # keyset on (created_at, id)
+curl localhost:8080/doc/<id>
+```
+
+`POST /parse` takes **many** ids and is partially acceptable: an unknown id does not reject its
+neighbours, and each entry reports its own outcome.
+
+```jsonc
+// 202 Accepted
+{ "data": [
+    { "doc_id": "0193…a1", "accepted": true,  "parse_state": "PARSING" },
+    { "doc_id": "0193…b7", "accepted": false, "reason": "already_parsing" },
+    { "doc_id": "nope",    "accepted": false, "reason": "not_found" }
+  ],
+  "meta": { "requested": 3, "accepted": 1 } }
 ```
 
 Upload is **idempotent by content**: files are hashed with SHA-256, and a duplicate returns
@@ -98,23 +121,41 @@ pagination free.
 
 ## The parse flow
 
-**Not built yet** — this describes the target, and is the MVP-blocking work.
+`POST /parse` returns in milliseconds; the work happens in a background worker, because a real
+document takes minutes.
 
-1. `POST /docs` — upload, dedup, store bytes, one `docs` row.
-2. `POST /docs/:id/parses` — enqueue, return `202`, set `parse_state=PARSING`.
-   Idempotent: a second call while `PARSING` returns the same job instead of starting another.
-3. Worker calls `POST /is-complex` → per-page `needsOcr`.
-4. Worker calls `POST /parse` with `ocrEnabled` + `ocrServerUrl` when OCR is warranted.
-5. Worker calls `POST /screenshots` → one PNG per page.
-6. One `parses` row per page (`page`, `raw_img`, `raw_txt`, `status`), counters updated on
-   `docs`, then `parse_state=FINISHED`.
+1. `POST /doc` — upload, dedup, store bytes, one `docs` row.
+2. `POST /parse?docIds=…` — claim each document (atomically, so a double-submit cannot start two
+   jobs), queue it, return `202` with `parse_state=PARSING`.
+3. Worker calls `/is-complex` once → page count and per-page `needsOcr`.
+4. `total_page` is written **immediately**, so the percentage has a denominator from the first poll.
+5. Pages are split into batches of `LITEPARSE_BATCH_SIZE`, **never mixing OCR and non-OCR** in one
+   call, and the non-OCR batches run first.
+6. Per batch: `/parse` for text, `/screenshots` for images, then one `parses` row per page and a
+   progress bump on `docs`.
+7. `parse_state=FINISHED` once every page is written.
 
-A failed job resets the document to `IDLE` so it stays retryable.
+A failure resets the document to `IDLE` so it stays retryable, keeping the pages already written.
+On startup, anything left in `PARSING` by a dead process is released the same way.
 
 | Table | Holds |
 |---|---|
 | `docs` | uploaded document + progress (`parse_state`, `total_page`, `page_parsed`, `page_parsed_percentage`) |
-| `parses` | one page: `page`, `raw_img`, `raw_txt`, `status` |
+| `parses` | one page: `page`, `raw_txt`, `raw_img` (an object-storage key), `status` |
+
+### Why non-OCR pages go first
+
+Measured on a 121-page report where 27 pages needed OCR: **94 pages were done in 30 seconds**
+(19 non-OCR batches), taking the bar to 78% while the 6 OCR batches ground through the rest. Had
+the batches been interleaved, the UI would have crawled from 0%.
+
+### Why there are two DPI settings
+
+`LITEPARSE_PARSE_DPI` renders the raster OCR reads; `LITEPARSE_SCREENSHOT_DPI` renders the image
+you store. They are separate because **OCR silently returns nothing at low DPI** — measured on a
+scanned page: 72 and 100 produced *zero* text items, 120 produced text, 150 is the default with
+margin. Lowering the parse DPI to save space empties `raw_txt` without any error. The screenshot
+is never OCR'd, so it can stay at 100.
 
 ---
 

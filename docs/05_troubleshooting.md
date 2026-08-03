@@ -103,6 +103,29 @@ depends on a runtime download from the public internet, on every cold container.
 
 ---
 
+## Parsing succeeds but raw_txt is empty
+
+**Cause.** The parse DPI is too low. OCR needs a raster it can actually read, and below roughly
+120 DPI it returns *nothing at all* — no error, no warning, just an empty page.
+
+Measured on one scanned page, `/parse` with OCR enabled:
+
+| DPI | text | text items |
+|---|---|---|
+| 72 | 0 chars | 0 |
+| 100 | 0 chars | 0 |
+| 120 | 6117 chars | 87 |
+| 150 (default) | 6462 chars | 83 |
+
+**Fix.** Keep `LITEPARSE_PARSE_DPI` at 150. To shrink stored images, lower
+`LITEPARSE_SCREENSHOT_DPI` instead — that raster is never OCR'd, which is exactly why hawkeye
+keeps the two settings apart.
+
+This is worth knowing when tuning for cost: DPI looks like a pure size/quality dial, and it is
+one for screenshots, but for OCR it is a cliff.
+
+---
+
 ## OCR output is poor, or in the wrong language
 
 **First check `ocrServerUrl` actually reached liteparse.** Without it, liteparse falls back to

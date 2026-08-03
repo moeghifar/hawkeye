@@ -153,9 +153,23 @@ protecting a shared OCR deployment; raise it for a GPU-backed one.
 - **First request is slow.** Models download on demand into `/root/.paddlex`, persisted in the
   `paddle-models` volume. Allow several minutes; the healthcheck uses `start_period: 60s` and
   30 retries for exactly this reason.
-- **Measured:** one 648×426 scanned page, CPU-only, single worker ≈ **32 s** end to end
-  (that includes liteparse's rasterisation, not just OCR).
+- **Measured, small page:** one 648×426 scanned page, CPU-only ≈ **32 s** end to end (including
+  liteparse's rasterisation, not just OCR).
+- **Measured, full-size pages:** 27 pages of a 1275×1650 (DPI 150) report ≈ **46m43s** with
+  `numWorkers: 4` — about 1.7 min per page. Page area dominates: budget by pixels, not by pages.
 - Later restarts are fast — models are cached.
+
+### Concurrency limits
+
+This sidecar is a single Flask process. liteparse defaults `numWorkers` to CPU cores − 1, so on
+a 22-core host it fires **21 concurrent OCR requests** at it. Measured outcome: the whole parse
+failed after 12 minutes with `OCR failed for all 27 page(s): error sending request` — the
+container never crashed or restarted, it was simply overwhelmed. The identical request with
+`numWorkers: 4` succeeded.
+
+Always set `numWorkers` explicitly against a single replica. To go faster, add OCR replicas
+behind a load balancer and consider `ocrHedgeDelaysMs` on the liteparse side, rather than raising
+worker count against one process.
 
 ### GPU
 

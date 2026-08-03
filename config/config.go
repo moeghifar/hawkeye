@@ -34,6 +34,30 @@ type Config struct {
 		AllowedExt []string `env:"UPLOAD_ALLOWED_EXT" default:"pdf,xlsx,docx,txt,pptx,csv,png,jpg,jpeg"`
 	}
 
+	Liteparse struct {
+		URL string `env:"LITEPARSE_URL" default:"http://localhost:5707"`
+		// OCRServerURL is passed through to liteparse, which dials it itself.
+		// Leaving it empty means liteparse falls back to bundled Tesseract.
+		OCRServerURL string `env:"LITEPARSE_OCR_SERVER_URL" default:"http://hawkeye-paddleocr:8829/ocr"`
+		OCRLanguage  string `env:"LITEPARSE_OCR_LANGUAGE" default:"en"`
+		// TimeoutSeconds covers a whole batch: OCR of five pages can take
+		// minutes, so this is deliberately large.
+		TimeoutSeconds int `env:"LITEPARSE_TIMEOUT_SECONDS" default:"3600"`
+		// NumWorkers caps liteparse's per-request OCR fan-out. The upstream
+		// default (CPU cores - 1) saturates a single OCR sidecar and fails the
+		// whole request.
+		NumWorkers int `env:"LITEPARSE_NUM_WORKERS" default:"4"`
+		BatchSize  int `env:"LITEPARSE_BATCH_SIZE" default:"5"`
+		// ParseDPI renders the raster OCR reads. Measured: at 100 and below,
+		// OCR returns nothing at all for a scanned page — 120 is the lowest
+		// value that produced text, so 150 keeps a margin. Lowering this to
+		// save space silently empties raw_txt.
+		ParseDPI int `env:"LITEPARSE_PARSE_DPI" default:"150"`
+		// ScreenshotDPI renders the stored page image, which is never OCR'd,
+		// so it can be lower: area scales with the square of DPI.
+		ScreenshotDPI int `env:"LITEPARSE_SCREENSHOT_DPI" default:"100"`
+	}
+
 	Log struct {
 		Level  string `env:"LOG_LEVEL" default:"info"`
 		Format string `env:"LOG_FORMAT" default:"json"`

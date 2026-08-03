@@ -32,7 +32,7 @@ required, and the parsed output lands in your own database in a shape you can qu
 
 ```bash
 docker compose up -d      # hawkeye-liteparse :5707 + hawkeye-paddleocr :8829 — no .env, no secrets
-go run . migration up     # migrations never run on boot
+go run . db up     # migrations never run on boot
 go run . serve            # hawkeye on :8080
 ```
 
@@ -49,23 +49,33 @@ one-time. Full walkthrough, configuration, and troubleshooting: **[docs/](docs/R
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/health` | Liveness + version |
-| `POST` | `/docs` | Upload a document (multipart `file`, optional `name`) |
-| `GET` | `/docs` | List — offset (`?page=&limit=`, max 10k) or cursor (`?cursor=`) |
-| `GET` | `/docs/:id` | Document detail + parse progress |
-| `DELETE` | `/docs/:id` | Soft delete |
+| `POST` | `/doc` | Upload a document (multipart `file`, optional `name`) |
+| `GET` | `/doc` | List — offset (`?limit=&offset=`, max 10k) or cursor (`?cursor=`) |
+| `GET` | `/doc/:id` | Document detail + parse progress |
+| `DELETE` | `/doc/:id` | Soft delete |
+| `POST` | `/parse?docIds=a,b,c` | Queue one or many documents; returns `202` immediately |
+| `GET` | `/parse/status?docsId=a,b` | Progress: `total_page`, `page_parsed`, percentage, state |
+| `GET` | `/parse?doc_id=a` | Pages of a document — offset or cursor |
+| `GET` | `/parse/:id` | One page: text, status, image link |
+| `GET` | `/parse/:id/image` | The rendered page as `image/png` |
 
-Planned, not yet built: `POST/GET /docs/:id/parses`, `/reasons`, `/prompts`.
+Planned, not yet built: `/reason`, `/prompt`.
+
+```bash
+DOC=$(curl -s -F "file=@scan.pdf" localhost:8080/doc | jq -r .id)
+curl -X POST "localhost:8080/parse?docIds=$DOC"          # 202, parses in the background
+curl "localhost:8080/parse/status?docsId=$DOC"           # poll until FINISHED
+curl "localhost:8080/parse?doc_id=$DOC"                  # one entry per page
+```
 
 ## Status
 
-**MVP, under active development.** Working: the `docs` module end to end (upload, SHA-256 dedup,
-extension validation, offset + cursor pagination, soft delete, local storage, dual-driver
-migrations), and the parser engine — `/screenshots` → `/is-complex` → `/parse` with OCR through
-PaddleOCR, verified against the pinned upstream image.
+**MVP, under active development.** Working end to end and verified on a real scanned document:
+upload with SHA-256 dedup → background parse → one `parses` row per page with OCR text and a
+stored page image → progress visible while it runs.
 
-Not yet built: the `parses` module and table, the liteparse client under
-`integrations/liteparse/`, the async parse worker, a `Dockerfile`, `STORAGE_TYPE=s3`, and the
-`/reasons` + `/prompts` features. (There is no OCR client — liteparse calls PaddleOCR itself.)
+Not yet built: a `Dockerfile`, `STORAGE_TYPE=s3`, `PATCH /doc/:id`, and the `/reason` +
+`/prompt` features. (There is no OCR client — liteparse calls PaddleOCR itself.)
 
 ## Documentation
 

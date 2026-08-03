@@ -2,12 +2,17 @@ package cmd
 
 import (
 	"context"
+	"log/slog"
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/moeghifar/hawkeye/config"
 	"github.com/moeghifar/hawkeye/infra"
 	"github.com/moeghifar/hawkeye/lib"
+	"github.com/moeghifar/hawkeye/lib/httpsrv"
 	"github.com/moeghifar/hawkeye/module/docs"
 	docspresenter "github.com/moeghifar/hawkeye/module/docs/presenter"
+	"github.com/moeghifar/hawkeye/module/parses"
+	parsespresenter "github.com/moeghifar/hawkeye/module/parses/presenter"
 	"github.com/moeghifar/libgo/pkg/climd"
 )
 
@@ -16,9 +21,6 @@ func serveCommand(conf config.Config) climd.Command {
 		Name:  "serve",
 		Short: "Start the service",
 		Long:  "Boots infra and modules, then serves the selected presenters.",
-		Flags: []climd.Flag{
-			{Name: "http", Usage: "enable the HTTP presenter"},
-		},
 		Run: func(ctx context.Context, args []string, flags map[string]string) error {
 			lib.Init(lib.LogOptions{Level: conf.Log.Level, Format: conf.Log.Format})
 
@@ -29,17 +31,31 @@ func serveCommand(conf config.Config) climd.Command {
 			defer deps.DB.Close()
 
 			docsModule := docs.Init(deps, conf)
+			parsesModule := parses.Init(deps, conf, docsModule.Usecases.Document)
 
-			// Default to HTTP when no transport flag is given, so `serve`
-			// alone does the obvious thing.
-			_, http := flags["http"]
-			if len(flags) == 0 {
-				http = true
+			// A parse can outlive a deploy, so anything left mid-parse by a
+			// previous process is released before new work starts.
+			if n, err := docsModule.Usecases.Document.ResetStuckParsing(ctx); err != nil {
+				return err
+			} else if n > 0 {
+				slog.InfoContext(ctx, "released documents stuck in PARSING", "count", n)
 			}
 
-			return docspresenter.Init(ctx, conf, docsModule.Usecases, docspresenter.Enable{
-				HTTP: http,
+			parsesModule.Worker.Start(ctx)
+
+			app := httpsrv.New(httpsrv.Options{
+				AppName:     conf.App.Name,
+				Port:        conf.App.Port,
+				BodyLimitMB: conf.Upload.MaxSizeMB,
 			})
+			app.Get("/health", func(c fiber.Ctx) error {
+				return c.JSON(fiber.Map{"status": "ok", "version": conf.AppVersion})
+			})
+
+			docspresenter.Register(app, docsModule.Usecases)
+			parsespresenter.Register(app, parsesModule.Usecases, docsModule.Usecases.Document)
+
+			return httpsrv.Run(ctx, app, conf.App.Port)
 		},
 	}
 }

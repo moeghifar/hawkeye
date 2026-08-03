@@ -25,4 +25,11 @@ type DocRepository interface {
 	ListOffset(ctx context.Context, filter ListFilter, page paginate.Offset) ([]entity.Doc, int, error)
 	ListCursor(ctx context.Context, page paginate.Cursor) ([]entity.Doc, error)
 	SoftDelete(ctx context.Context, id string) error
+
+	// Parse lifecycle, driven by the parses module's worker.
+	ClaimForParsing(ctx context.Context, id string) (bool, error)
+	SetParseState(ctx context.Context, id string, state entity.ParseState) error
+	SetTotalPage(ctx context.Context, id string, total int) error
+	AdvanceParsed(ctx context.Context, id string, delta int) error
+	ResetStuckParsing(ctx context.Context) (int64, error)
 }

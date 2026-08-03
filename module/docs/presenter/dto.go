@@ -69,8 +69,3 @@ type listResponse struct {
 	Data []docResponse `json:"data"`
 	Meta any           `json:"meta"`
 }
-
-type errorResponse struct {
-	Error   string `json:"error"`
-	Message string `json:"message"`
-}

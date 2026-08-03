@@ -17,4 +17,12 @@ type DocumentUsecase interface {
 	ListOffset(ctx context.Context, filter docrepo.ListFilter, page paginate.Offset) (docsvc.ListResult, error)
 	ListCursor(ctx context.Context, page paginate.Cursor) (docsvc.CursorResult, error)
 	Delete(ctx context.Context, id string) error
+
+	// Parse lifecycle. The parses module drives these; the docs module owns
+	// the state and the progress counters shown in the UI.
+	ClaimForParsing(ctx context.Context, id string) (bool, error)
+	SetParseState(ctx context.Context, id string, state entity.ParseState) error
+	SetTotalPage(ctx context.Context, id string, total int) error
+	AdvanceParsed(ctx context.Context, id string, delta int) error
+	ResetStuckParsing(ctx context.Context) (int64, error)
 }

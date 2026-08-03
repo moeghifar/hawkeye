@@ -39,7 +39,7 @@ infra/           connections to systems hawkeye owns (DB, object storage)
 integrations/    third-party services hawkeye calls (liteparse, …): client + deploy assets
 lib/             process-wide foundation: slog setup, dependency-free helpers (paginate)
 migrations/      embedded SQL per driver (migrations/sqlite, migrations/postgres); run via
-                 `migration up`, never on boot
+                 `db up`, never on boot
 module/<ctx>/    one bounded context per directory
 ```
 
