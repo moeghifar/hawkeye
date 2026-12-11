@@ -1,5 +1,11 @@
 # 01 · Running liteparse
 
+> **Where its pieces live:** the container definition is
+> [`integrations/liteparse/compose.yaml`](../integrations/liteparse/compose.yaml) (with the
+> ImageMagick `policy.xml` it needs), the Go client is `infra/liteparse.go`, and every
+> `HAWKEYE_LITEPARSE_*` setting is annotated in the root [`.env.example`](../.env.example).
+> This document is the deep reference for liteparse's own options and endpoints.
+
 The parser service. Stateless, HTTP, port 5707.
 
 Upstream: [run-llama/liteparse-server](https://github.com/run-llama/liteparse-server) (MIT),

@@ -1,5 +1,12 @@
 # 02 · Running PaddleOCR
 
+> ⚠️ **Not in the compose stack right now.** PaddleOCR was removed from
+> `docker-compose.yml` — it is a ~3.8 GB build and the slowest part of a cold start. This
+> document is kept as the reference for putting it back, and everything in it is still
+> accurate; only the compose service is gone. See
+> [03 · OCR is not in the stack](03_running_the_stack.md#ocr-is-not-in-the-stack) for what
+> that costs you and the three ways to get OCR back.
+
 The OCR service. Port 8829. **liteparse calls it — hawkeye never does.**
 
 Upstream:

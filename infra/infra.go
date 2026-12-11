@@ -2,89 +2,76 @@ package infra
 
 import (
 	"context"
-	"fmt"
-	"strings"
+	"errors"
 
-	"github.com/jmoiron/sqlx"
 	"github.com/moeghifar/hawkeye/config"
-	"github.com/moeghifar/hawkeye/infra/storage"
-
-	// Database drivers. sqlite is pure Go, so the binary stays CGO-free.
-	_ "github.com/jackc/pgx/v5/stdlib"
-	_ "modernc.org/sqlite"
 )
 
-const (
-	DriverSQLite   = "sqlite"
-	DriverPostgres = "postgres"
-)
-
-// Dependencies holds every external resource the modules may reach for.
+// Dependencies is the bag of infrastructure handles passed into every module.
+// Each field is an interface backed by one file in this package, so a module
+// takes the connection it needs and a test can substitute it.
 type Dependencies struct {
-	DB      *sqlx.DB
-	Driver  string
-	Storage storage.Storage
+	// Postgres is the system of record — what the migrations run against, and
+	// the only database this service writes to. hawkeye's repositories take it.
+	Postgres IPostgres
+	// Liteparse is the document parser. HTTP, so it holds no connection.
+	Liteparse *LiteparseClient
+	// Storage is the object store. It holds no connection, so Close does not
+	// touch it.
+	Storage Storage
 }
 
+// Init opens every handle. A store we cannot reach is a boot failure, not a
+// surprise on the first request — so the first error unwinds what is already
+// open and returns.
 func Init(ctx context.Context, conf config.Config) (*Dependencies, error) {
-	driver := strings.ToLower(conf.Database.Driver)
+	deps := &Dependencies{}
 
-	db, err := openDB(ctx, driver, conf)
+	pg, err := setupPostgres(ctx, postgresConfig{
+		DSN:         conf.Database.DSN,
+		MaxPoolSize: conf.Database.MaxPoolSize,
+	})
 	if err != nil {
 		return nil, err
 	}
+	deps.Postgres = pg
 
-	store, err := openStorage(conf)
+	deps.Liteparse = setupLiteparse(ctx, conf.Liteparse)
+
+	store, err := setupStorage(ctx, conf.Storage)
 	if err != nil {
-		_ = db.Close()
+		_ = deps.Close()
+		return nil, err
+	}
+	deps.Storage = store
+
+	if err := deps.Validate(); err != nil {
+		_ = deps.Close()
 		return nil, err
 	}
 
-	return &Dependencies{DB: db, Driver: driver, Storage: store}, nil
+	return deps, nil
 }
 
-func openDB(ctx context.Context, driver string, conf config.Config) (*sqlx.DB, error) {
-	var driverName string
-
-	switch driver {
-	case DriverSQLite:
-		driverName = "sqlite"
-	case DriverPostgres:
-		driverName = "pgx"
-	default:
-		return nil, fmt.Errorf("unsupported DB_DRIVER %q (want sqlite or postgres)", conf.Database.Driver)
+// Validate catches a handle that Init forgot to set — the failure mode of a
+// struct of interfaces is a nil that only panics once a request arrives.
+func (d *Dependencies) Validate() error {
+	switch {
+	case d.Postgres == nil:
+		return errors.New("infra: postgres not injected")
+	case d.Liteparse == nil:
+		return errors.New("infra: liteparse not injected")
+	case d.Storage == nil:
+		return errors.New("infra: storage not injected")
 	}
-
-	db, err := sqlx.Open(driverName, conf.Database.DSN)
-	if err != nil {
-		return nil, fmt.Errorf("open database: %w", err)
-	}
-
-	if driver == DriverSQLite {
-		// SQLite takes a single writer; more connections only produce
-		// SQLITE_BUSY under concurrent writes.
-		db.SetMaxOpenConns(1)
-		db.SetMaxIdleConns(1)
-	} else {
-		db.SetMaxOpenConns(conf.Database.MaxPoolSize)
-		db.SetMaxIdleConns(conf.Database.MaxPoolSize)
-	}
-
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("connect database: %w", err)
-	}
-
-	return db, nil
+	return nil
 }
 
-func openStorage(conf config.Config) (storage.Storage, error) {
-	switch strings.ToLower(conf.Storage.Type) {
-	case "local":
-		return storage.NewLocal(conf.Storage.LocalPath)
-	case "s3":
-		return nil, fmt.Errorf("STORAGE_TYPE=s3 is not implemented yet")
-	default:
-		return nil, fmt.Errorf("unsupported STORAGE_TYPE %q (want local or s3)", conf.Storage.Type)
+// Close releases every handle Init opened, skipping the ones it never reached.
+func (d *Dependencies) Close() error {
+	var errs []error
+	if d.Postgres != nil {
+		errs = append(errs, d.Postgres.Close())
 	}
+	return errors.Join(errs...)
 }

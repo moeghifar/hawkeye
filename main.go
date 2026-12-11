@@ -7,7 +7,7 @@ import (
 
 // AppVersion is injected at build time:
 //
-// go build -ldflags "-X main.AppVersion=$(git describe --tags --always)" -o hawkeye .
+// go build -ldflags "-X main.AppVersion=$(git describe --tags --always)" -o app .
 var AppVersion string = "local"
 
 func main() {

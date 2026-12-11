@@ -1,0 +1,76 @@
+# Deploy assets for the liteparse integration. Pulled into the root stack with
+# `include:`, so everything about this service — Go client, config reference,
+# container definition — lives in one directory.
+#
+# Run it on its own from the repo root:
+#
+#     docker compose -f integrations/liteparse/compose.yaml up -d
+#
+# `main` is the only tag upstream publishes, so it is pinned by digest. The
+# published image is the SLIM build: no Redis cache and, contrary to upstream's
+# README, no rate limiting either.
+services:
+  hawkeye-liteparse:
+    container_name: hawkeye-liteparse
+    # Behind a profile, so the local parser is opt-in: point LITEPARSE_URL at an
+    # already-deployed liteparse and this container simply never starts.
+    # COMPOSE_PROFILES in .env decides — see .env.example in this directory.
+    profiles: ["local-parser"]
+    image: ghcr.io/run-llama/liteparse-server:main@sha256:fdc2a40d68a0e38c0bc9c304e8ef534ad03cd62abf83a18f454b0fa4ba217ac4
+    ports:
+      - "5707:5707"
+    volumes:
+      # Image uploads (png, jpg) are converted to PDF with ImageMagick before
+      # parsing, and Debian ships the PDF coder disabled — so without this every
+      # image fails triage with "not allowed by the security policy `PDF'".
+      # The override re-enables writing PDF and nothing else; see the comment in
+      # the file. A hosted liteparse needs the same patch.
+      - ./policy.xml:/etc/ImageMagick-6/policy.xml:ro
+    healthcheck:
+      # There is no /health endpoint — a TCP connect is the liveness signal.
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('net').connect(5707,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  # ── OCR sidecar — currently NOT in the stack ────────────────────────────────
+  # Removed for now: a ~3.8 GB build and the slowest part of a cold start.
+  # Consequence: liteparse falls back to bundled Tesseract, which fetches
+  # language data from GitHub at parse time and fails without egress, so scanned
+  # pages will not parse. See README.md in this directory.
+  #
+  # To restore it: uncomment below, add the volume to the root compose file's
+  # `volumes:` block, set LITEPARSE_OCR_SERVER_URL=http://hawkeye-paddleocr:8829/ocr
+  # on the hawkeye service, and add a depends_on from hawkeye-liteparse.
+  #
+  # hawkeye-paddleocr:
+  #   container_name: hawkeye-paddleocr
+  #   profiles: ["local-parser"]
+  #   build:
+  #     context: https://github.com/run-llama/liteparse.git#main:ocr/paddleocr
+  #   ports:
+  #     - "8829:8829"
+  #   environment:
+  #     # oneDNN kernels crash under the new PIR executor on some CPUs, and
+  #     # /health still passes while every request 500s. A global
+  #     # FLAGS_use_mkldnn=0 does not work — paddlex re-enables it per predictor.
+  #     PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT: "False"
+  #   volumes:
+  #     - paddle-models:/root/.paddlex
+  #   healthcheck:
+  #     test:
+  #       - CMD
+  #       - python3
+  #       - -c
+  #       - "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8829/health',timeout=3)"
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 30
+  #     start_period: 60s
+  #   restart: unless-stopped

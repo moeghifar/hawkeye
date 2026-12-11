@@ -1,0 +1,1400 @@
+openapi: 3.1.0
+info:
+    description: |
+        Document upload, tagging, and parsing — hawkeye's whole HTTP surface.
+
+        Documents are uploaded to an S3-compatible object store, parsed page by
+        page through liteparse (with OCR where a page needs it), and served back
+        as text, markdown and page images.
+
+        Three viewers render this document: `/docs` and `/docs/elements`
+        (Stoplight Elements), `/docs/scalar` (Scalar) and `/docs/redoc` (Redoc).
+    title: hawkeye
+    version: 1.0.0
+servers:
+    - description: Local — the app on the host, dependencies in docker/.
+      url: http://localhost:8080
+tags:
+    - description: Liveness.
+      name: Health
+    - description: Upload and manage documents.
+      name: Hawkeye Documents
+    - description: |
+        The classification vocabulary — tags and categories in one table, told apart
+        by `type` — and what documents wear. One entry is seeded in every
+        database: the tag `default`, which an upload gets when it names no tags.
+      name: Hawkeye Taxonomies
+    - description: Instance-wide counters, read live from the tables.
+      name: Hawkeye Stats
+paths:
+    /api/hawkeye/doc:
+        get:
+            description: |
+                Offset-paginated by default. Pass `paginate=cursor` (or any `cursor`) to walk
+                the keyset instead — cursor mode **ignores every filter**.
+            operationId: listDocs
+            parameters:
+                - $ref: '#/components/parameters/Limit'
+                - $ref: '#/components/parameters/Offset'
+                - $ref: '#/components/parameters/Paginate'
+                - $ref: '#/components/parameters/Cursor'
+                - description: Substring match on the display name. Offset mode only.
+                  in: query
+                  name: name
+                  schema:
+                    type: string
+                - description: Exact extension match, without the dot. Offset mode only.
+                  in: query
+                  name: ext
+                  schema:
+                    examples:
+                        - pdf
+                    type: string
+                - description: Exact tag path. Documents carrying it, whatever else they carry. Offset mode only.
+                  in: query
+                  name: tag
+                  schema:
+                    examples:
+                        - kepegawaian
+                    type: string
+                - description: |
+                    Documents filed under this path **or anywhere beneath it** — browsing a folder
+                    shows what is in its subfolders too. Offset mode only.
+                  in: query
+                  name: category
+                  schema:
+                    examples:
+                        - kepegawaian
+                    type: string
+                - description: Exact lifecycle state. Offset mode only.
+                  in: query
+                  name: parse_state
+                  schema:
+                    $ref: '#/components/schemas/ParseState'
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        items:
+                                            $ref: '#/components/schemas/Doc'
+                                        type: array
+                                    meta:
+                                        oneOf:
+                                            - $ref: '#/components/schemas/OffsetMeta'
+                                            - $ref: '#/components/schemas/CursorMeta'
+                                type: object
+                    description: One page of documents.
+                "400":
+                    $ref: '#/components/responses/Error'
+                    description: '`limit_too_large` or `invalid_cursor`.'
+            summary: List documents
+            tags:
+                - Hawkeye Documents
+        post:
+            description: |
+                Multipart upload of a single file.
+
+                Uploads are **idempotent by content**: the file is hashed with SHA-256 and a
+                duplicate returns `409` whose body *is* the existing document — so a retry is
+                safe and still yields the id. Treat `201` and `409` as the same success path.
+
+                Uploading does not start a parse. Call `POST /doc/parse` for that.
+            operationId: uploadDoc
+            requestBody:
+                content:
+                    multipart/form-data:
+                        schema:
+                            properties:
+                                auto_parse:
+                                    default: false
+                                    description: |
+                                        Queue the document for parsing as soon as it is stored, saving the
+                                        round trip to `POST /doc/parse`. The response carries a `parse`
+                                        object saying what happened; a parse that could not start does not
+                                        fail the upload.
+                                    type: boolean
+                                category:
+                                    description: |
+                                        Full path of a `category` entry to file this document under, which must
+                                        already exist. Omitted leaves it unfiled — there is no default, because
+                                        inventing a home for a document would be a guess.
+
+                                        This is metadata and can be changed later. It has nothing to do with
+                                        where the bytes are written, which is fixed by configuration.
+                                    examples:
+                                        - kepegawaian/mutasi
+                                    type: string
+                                file:
+                                    description: The document. Extension must be in `UPLOAD_ALLOWED_EXT`; size capped by `UPLOAD_MAX_SIZE_MB`.
+                                    format: binary
+                                    type: string
+                                name:
+                                    description: Display name. Defaults to the filename without its extension.
+                                    type: string
+                                tags:
+                                    description: |
+                                        Comma-separated tag names, each of which must already exist. Unknown names
+                                        reject the whole upload rather than storing a partly-tagged document.
+
+                                        Omit the field and the document is tagged `default` — the fallback tag,
+                                        seeded in every database. Naming tags means *exactly* those: the default
+                                        is not added alongside them.
+                                    examples:
+                                        - kepegawaian,internal
+                                    type: string
+                            required:
+                                - file
+                            type: object
+                required: true
+            responses:
+                "201":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Upload'
+                    description: Stored.
+                "400":
+                    $ref: '#/components/responses/Error'
+                    description: The `file` form field is missing (`missing_file`).
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Upload'
+                    description: |
+                        A document with this content already exists. The body is that document —
+                        and `auto_parse` still applies to it, which is how a document whose parse
+                        failed earlier gets retried by re-uploading it.
+                "413":
+                    $ref: '#/components/responses/Error'
+                    description: Larger than `UPLOAD_MAX_SIZE_MB`.
+                "422":
+                    $ref: '#/components/responses/Error'
+                    description: Extension not allowed (`unsupported_extension`), the file is empty (`empty_file`), or a named tag or category does not exist (`unknown_taxonomy`).
+            summary: Upload a document
+            tags:
+                - Hawkeye Documents
+    /api/hawkeye/doc/{id}:
+        delete:
+            description: |
+                Soft-deletes the row and **permanently removes the stored bytes**, including
+                page images. The uniqueness index covers live rows only, so the same content
+                can be uploaded again afterwards.
+            operationId: deleteDoc
+            responses:
+                "204":
+                    description: Deleted.
+                "404":
+                    $ref: '#/components/responses/NotFound'
+            summary: Delete a document
+            tags:
+                - Hawkeye Documents
+        get:
+            operationId: getDoc
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/DocDetail'
+                    description: The document, with progress counted from its stored pages.
+                "404":
+                    $ref: '#/components/responses/NotFound'
+            summary: Get a document with its parse progress
+            tags:
+                - Hawkeye Documents
+        parameters:
+            - $ref: '#/components/parameters/DocID'
+    /api/hawkeye/doc/{id}/category:
+        parameters:
+            - $ref: '#/components/parameters/DocID'
+        put:
+            description: |
+                A document is in **at most one** category, so this replaces rather than adds.
+                An empty `category` unfiles it.
+
+                Filing is metadata: it changes one row and never moves stored bytes. Where the
+                bytes live is fixed at upload by `SASN_STORAGE_DEFAULT_DIR` and is not
+                addressable through this API.
+            operationId: setDocCategory
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                category:
+                                    description: Full path of a `category` entry, or empty to unfile.
+                                    examples:
+                                        - kepegawaian/mutasi
+                                    type: string
+                            required:
+                                - category
+                            type: object
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Doc'
+                    description: The document, with its new category.
+                "400":
+                    $ref: '#/components/responses/Error'
+                    description: Body is not valid JSON (`invalid_body`).
+                "404":
+                    $ref: '#/components/responses/NotFound'
+                "422":
+                    $ref: '#/components/responses/Error'
+                    description: No category has that path (`unknown_taxonomy`).
+            summary: File a document under a category
+            tags:
+                - Hawkeye Documents
+    /api/hawkeye/doc/{id}/page:
+        get:
+            description: |
+                One row per page, ordered by page number in offset mode. Page images are
+                referenced by URL, never inlined — a render is hundreds of KB.
+            operationId: listDocPages
+            parameters:
+                - $ref: '#/components/parameters/DocID'
+                - $ref: '#/components/parameters/Limit'
+                - $ref: '#/components/parameters/Offset'
+                - $ref: '#/components/parameters/Paginate'
+                - $ref: '#/components/parameters/Cursor'
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        items:
+                                            $ref: '#/components/schemas/Parse'
+                                        type: array
+                                    meta:
+                                        oneOf:
+                                            - $ref: '#/components/schemas/OffsetMeta'
+                                            - $ref: '#/components/schemas/CursorMeta'
+                                type: object
+                    description: One page of results.
+                "400":
+                    $ref: '#/components/responses/Error'
+                    description: '`limit_too_large` or `invalid_cursor`.'
+                "404":
+                    $ref: '#/components/responses/NotFound'
+            summary: List a document's pages
+            tags:
+                - Hawkeye Documents
+    /api/hawkeye/doc/{id}/page/id/{pageId}:
+        get:
+            description: |
+                The stable address: a re-parse updates the row rather than replacing it, so a
+                URL handed out earlier keeps working. A page belonging to another document is
+                a `404` — the two addressing modes never disagree about what is in a document.
+            operationId: getDocPageByID
+            parameters:
+                - $ref: '#/components/parameters/DocID'
+                - $ref: '#/components/parameters/PageID'
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Parse'
+                    description: The page.
+                "404":
+                    $ref: '#/components/responses/NotFound'
+            summary: Get one page by its row id
+            tags:
+                - Hawkeye Documents
+    /api/hawkeye/doc/{id}/page/id/{pageId}/image:
+        get:
+            description: |
+                The URL `image_url` on every page response points at. Same bytes and same
+                `404` semantics as the by-number route.
+            operationId: getDocPageImageByID
+            parameters:
+                - $ref: '#/components/parameters/DocID'
+                - $ref: '#/components/parameters/PageID'
+            responses:
+                "200":
+                    content:
+                        image/png:
+                            schema:
+                                format: binary
+                                type: string
+                    description: The page image.
+                "404":
+                    $ref: '#/components/responses/NotFound'
+            summary: Get a page render as PNG, by row id
+            tags:
+                - Hawkeye Documents
+    /api/hawkeye/doc/{id}/page/no/{number}:
+        get:
+            description: |
+                Pages are 1-based. This is the address to type; `/page/id/{pageId}` is the
+                address to store, since a re-parse replaces the row in place and keeps its id.
+            operationId: getDocPageByNumber
+            parameters:
+                - $ref: '#/components/parameters/DocID'
+                - $ref: '#/components/parameters/PageNumber'
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Parse'
+                    description: The page.
+                "400":
+                    $ref: '#/components/responses/Error'
+                    description: '`invalid_page` — not a positive integer.'
+                "404":
+                    $ref: '#/components/responses/NotFound'
+            summary: Get one page by its number
+            tags:
+                - Hawkeye Documents
+    /api/hawkeye/doc/{id}/page/no/{number}/image:
+        get:
+            description: |
+                The stored page image, rendered at `LITEPARSE_SCREENSHOT_DPI` (100 by default)
+                and never OCR'd. Measured at 177–488 KB per page.
+
+                `404` covers both "no such page" and "this page has no image" — a row can
+                outlive its object, and a page whose render failed is stored image-less.
+            operationId: getDocPageImageByNumber
+            parameters:
+                - $ref: '#/components/parameters/DocID'
+                - $ref: '#/components/parameters/PageNumber'
+            responses:
+                "200":
+                    content:
+                        image/png:
+                            schema:
+                                format: binary
+                                type: string
+                    description: The page image.
+                "400":
+                    $ref: '#/components/responses/Error'
+                    description: '`invalid_page` — not a positive integer.'
+                "404":
+                    $ref: '#/components/responses/NotFound'
+            summary: Get a page render as PNG, by page number
+            tags:
+                - Hawkeye Documents
+    /api/hawkeye/doc/{id}/parse:
+        get:
+            description: |
+                The polling endpoint. A 10s interval is plenty, since progress advances per
+                batch.
+
+                The lifecycle comes off the document row; every count is derived from the
+                stored pages, so no percentage can exceed 100.
+
+                `ocr_page_count` against `total_page` is what makes the pace predictable:
+                OCR pages run at roughly 40 pages/min, plain pages return in milliseconds.
+
+                `page_screenshot_percentage` lags `page_parsed_percentage` by design —
+                renders are produced by their own pool once a page is stored, and the
+                document finishes without waiting for them.
+            operationId: docParseStatus
+            parameters:
+                - $ref: '#/components/parameters/DocID'
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ParseStatus'
+                    description: Progress for the document.
+                "404":
+                    $ref: '#/components/responses/NotFound'
+            summary: Parse progress for one document
+            tags:
+                - Hawkeye Documents
+    /api/hawkeye/doc/{id}/tags:
+        parameters:
+            - $ref: '#/components/parameters/DocID'
+        put:
+            description: |
+                The document ends up carrying **exactly** the tags sent. An empty array clears
+                them. Every name must already exist in the vocabulary — unknown names are
+                rejected as a set, so a request never applies half its tags.
+            operationId: setDocTags
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                tags:
+                                    examples:
+                                        - - kepegawaian
+                                          - internal
+                                    items:
+                                        type: string
+                                    type: array
+                            required:
+                                - tags
+                            type: object
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Doc'
+                    description: The document, with its new tags.
+                "400":
+                    $ref: '#/components/responses/Error'
+                    description: Body is not valid JSON (`invalid_body`).
+                "404":
+                    $ref: '#/components/responses/NotFound'
+                "422":
+                    $ref: '#/components/responses/Error'
+                    description: One or more tag paths do not exist (`unknown_taxonomy`).
+            summary: Replace a document's tags
+            tags:
+                - Hawkeye Documents
+    /api/hawkeye/doc/parse:
+        post:
+            description: |
+                Returns `202` immediately; parsing runs in the background and takes minutes.
+
+                Takes **many** ids and is partially acceptable: an unknown id does not reject
+                its neighbours, and each entry reports its own outcome. Claiming is atomic, so
+                submitting a document that is already parsing is accepted-but-not-restarted
+                rather than starting a second job.
+                This is the only way to start a parse, for one document or for fifty: a list
+                of one is the same request, so there is no per-document variant to keep in
+                step with it.
+
+                The response is the parse state each document is now in — `PARSING` for the
+                accepted ones, and the reason it did not move for the rest. Watch it advance
+                at `GET /doc/{id}/parse`.
+            operationId: startParse
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                doc_id:
+                                    description: Document ids to queue. Blanks and duplicates are dropped; at most 50.
+                                    items:
+                                        format: uuid
+                                        type: string
+                                    type: array
+                            required:
+                                - doc_id
+                            type: object
+                required: true
+            responses:
+                "202":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        items:
+                                            $ref: '#/components/schemas/StartResult'
+                                        type: array
+                                    meta:
+                                        properties:
+                                            accepted:
+                                                type: integer
+                                            requested:
+                                                type: integer
+                                        type: object
+                                type: object
+                    description: 'Queued. Inspect each entry — `accepted: false` is not an error.'
+                "400":
+                    $ref: '#/components/responses/Error'
+                    description: '`invalid_doc_ids` — missing or malformed.'
+            summary: Queue documents for parsing
+            tags:
+                - Hawkeye Documents
+    /api/hawkeye/stats:
+        get:
+            description: |
+                One request, four aggregate queries, nothing cached — every number is live at
+                the moment it was read, so two calls a second apart may legitimately disagree.
+
+                Reading it:
+
+                - `documents.by_state` always carries every state, including empty ones, so a
+                  dashboard column never vanishes when it empties.
+                - `documents.failed` is the number nothing else can tell you: a failed parse
+                  returns the document to `IDLE`, so failures are invisible in `by_state`.
+                - `documents.total_page` is what a complete parse of the corpus would produce;
+                  `pages.total` is what exists so far. The gap is the backlog.
+                - `pages.pages_per_minute` is throughput *while the worker is busy*, derived
+                  from the mean page duration — not an average over wall clock that would be
+                  dragged toward zero by the hours the queue sat empty. Read it next to
+                  `ocr_pages`: OCR pages run orders of magnitude slower than text ones.
+            operationId: getStats
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Stats'
+                    description: The snapshot.
+            summary: Instance-wide counters for a dashboard
+            tags:
+                - Hawkeye Stats
+    /api/hawkeye/taxonomy:
+        get:
+            description: |
+                Filter by `type` to get one kind: `?type=tag` is the tag vocabulary,
+                `?type=category` the folder tree. Ordered by `path`, so a listing reads as a
+                tree already.
+
+                Returns `PUBLIC` entries by default. Hidden ones are only listed when asked
+                for explicitly: `visibility=HIDDEN`, or `visibility=ALL` for everything.
+                Visibility describes the *entry*, not the documents wearing it.
+            operationId: listTaxonomies
+            parameters:
+                - description: '`tag` or `category`. Omit for both.'
+                  in: query
+                  name: type
+                  schema:
+                    $ref: '#/components/schemas/TaxonomyType'
+                - description: '`PUBLIC` (default), `HIDDEN`, or `ALL`.'
+                  in: query
+                  name: visibility
+                  schema:
+                    enum:
+                        - PUBLIC
+                        - HIDDEN
+                        - ALL
+                    type: string
+                - description: Substring match on the display name.
+                  in: query
+                  name: name
+                  schema:
+                    type: string
+                - description: |
+                    Limit to the subtree at this path, the node itself included. A prefix match
+                    on the stored path — what makes browsing a folder cheap.
+                  in: query
+                  name: under
+                  schema:
+                    examples:
+                        - kepegawaian
+                    type: string
+                - description: |
+                    Documents filed under this path **or anywhere beneath it** — browsing a folder
+                    shows what is in its subfolders too. Offset mode only.
+                  in: query
+                  name: category
+                  schema:
+                    examples:
+                        - kepegawaian
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        items:
+                                            $ref: '#/components/schemas/Taxonomy'
+                                        type: array
+                                type: object
+                    description: The matching entries, ordered by path.
+                "422":
+                    $ref: '#/components/responses/Error'
+                    description: Unrecognised `type` or `visibility`.
+            summary: List taxonomy entries
+            tags:
+                - Hawkeye Taxonomies
+        post:
+            description: |
+                One vocabulary table holds every named thing a document is classified by,
+                told apart by `type`: `tag` (flat labels, many per document) and `category`
+                (where a document is filed, at most one).
+
+                `parent` is the full path of the entry above, and must be the same `type` —
+                the new entry's path becomes `<parent path>/<slug>`. Omit it for a root.
+            operationId: createTaxonomy
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/TaxonomyWrite'
+                required: true
+            responses:
+                "201":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Taxonomy'
+                    description: Created.
+                "400":
+                    $ref: '#/components/responses/Error'
+                    description: Body is not valid JSON (`invalid_body`) or `name` is missing (`missing_name`).
+                "404":
+                    $ref: '#/components/responses/Error'
+                    description: The named `parent` does not exist (`taxonomy_not_found`).
+                "409":
+                    $ref: '#/components/responses/Error'
+                    description: An entry of this type already holds that path (`taxonomy_exists`).
+                "422":
+                    $ref: '#/components/responses/Error'
+                    description: '`invalid_type`, `invalid_visibility` or `invalid_slug`.'
+            summary: Create a taxonomy entry
+            tags:
+                - Hawkeye Taxonomies
+    /api/hawkeye/taxonomy/{id}:
+        delete:
+            description: |
+                Soft-deletes a **leaf**. An entry with children is refused rather than
+                orphaning them — their paths would describe a tree that no longer exists.
+
+                The entry disappears from listings and from the documents that carried it, but
+                the document edges are kept, so restoring the row restores its documents too.
+            operationId: deleteTaxonomy
+            responses:
+                "204":
+                    description: Deleted.
+                "404":
+                    $ref: '#/components/responses/NotFound'
+                "409":
+                    $ref: '#/components/responses/Error'
+                    description: The entry still has children (`taxonomy_has_children`).
+            summary: Delete a taxonomy entry
+            tags:
+                - Hawkeye Taxonomies
+        get:
+            operationId: getTaxonomy
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Taxonomy'
+                    description: The entry.
+                "404":
+                    $ref: '#/components/responses/NotFound'
+            summary: Get one taxonomy entry
+            tags:
+                - Hawkeye Taxonomies
+        parameters:
+            - $ref: '#/components/parameters/TaxonomyID'
+        patch:
+            description: |
+                Omitted or empty fields are left unchanged. Documents reference the row, so a
+                rename reaches every document carrying it — there is nothing to backfill.
+
+                Changing `slug` moves the entry's path, and the paths of everything beneath it
+                are rewritten to match. `type` and `parent` are ignored: moving a subtree is a
+                different operation from renaming a node.
+            operationId: updateTaxonomy
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/TaxonomyWrite'
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Taxonomy'
+                    description: The updated entry.
+                "400":
+                    $ref: '#/components/responses/Error'
+                    description: Body is not valid JSON (`invalid_body`).
+                "404":
+                    $ref: '#/components/responses/NotFound'
+                "409":
+                    $ref: '#/components/responses/Error'
+                    description: Another entry of this type already holds that path (`taxonomy_exists`).
+                "422":
+                    $ref: '#/components/responses/Error'
+                    description: '`invalid_visibility` or `invalid_slug`.'
+            summary: Rename an entry or change its visibility
+            tags:
+                - Hawkeye Taxonomies
+    /health:
+        get:
+            description: Liveness only — it does not probe Postgres, Manticore, object storage or the embedding service.
+            operationId: health
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    status:
+                                        const: ok
+                                        type: string
+                                    version:
+                                        examples:
+                                            - 1.0.0
+                                        type: string
+                                type: object
+                    description: The service is up.
+            summary: Liveness and version
+            tags:
+                - Health
+    /status:
+        get:
+            description: |
+                The version stamped into this binary at link time
+                (`-X main.AppVersion=…`). An unstamped build answers `local`.
+
+                Same shape as the other services here answer with, so one deployment
+                check reads them all the same way — hence the capitalised field name.
+            operationId: status
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    AppVersion:
+                                        examples:
+                                            - 1.4.0-3-gc0ffee
+                                            - local
+                                        type: string
+                                type: object
+                    description: The running build.
+            summary: Build version
+            tags:
+                - Health
+components:
+    parameters:
+        Cursor:
+            description: Opaque token from `meta.next_cursor`. Its presence implies cursor mode.
+            in: query
+            name: cursor
+            schema:
+                type: string
+        DocID:
+            in: path
+            name: id
+            required: true
+            schema:
+                format: uuid
+                type: string
+        Limit:
+            description: Page size. Capped at 10000 — a larger value is an error, not a clamp.
+            in: query
+            name: limit
+            schema:
+                default: 20
+                maximum: 10000
+                minimum: 1
+                type: integer
+        Offset:
+            description: Rows to skip. Offset mode only.
+            in: query
+            name: offset
+            schema:
+                default: 0
+                minimum: 0
+                type: integer
+        PageID:
+            description: The page's row id — not the document id, which is `{id}` in the same path.
+            in: path
+            name: pageId
+            required: true
+            schema:
+                format: uuid
+                type: string
+        PageNumber:
+            description: 1-based position of the page within the document.
+            in: path
+            name: number
+            required: true
+            schema:
+                minimum: 1
+                type: integer
+        Paginate:
+            description: Set to `cursor` for keyset pagination, which ignores all filters.
+            in: query
+            name: paginate
+            schema:
+                enum:
+                    - offset
+                    - cursor
+                type: string
+        TaxonomyID:
+            in: path
+            name: id
+            required: true
+            schema:
+                format: uuid
+                type: string
+    responses:
+        Error:
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+            description: Error.
+        NotFound:
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+            description: Not found (`not_found`).
+    schemas:
+        CursorMeta:
+            properties:
+                has_more:
+                    type: boolean
+                limit:
+                    type: integer
+                next_cursor:
+                    description: Absent on the last page.
+                    type: string
+            required:
+                - limit
+                - has_more
+            type: object
+        Doc:
+            properties:
+                created_at:
+                    format: date-time
+                    type: string
+                ext:
+                    examples:
+                        - pdf
+                    type: string
+                filename:
+                    description: Original filename as uploaded. Never changes.
+                    type: string
+                hashed:
+                    description: SHA-256 of the content. Unique among live documents.
+                    type: string
+                id:
+                    description: UUIDv7 — time-sortable.
+                    format: uuid
+                    type: string
+                mime_type:
+                    description: As declared by the client. Recorded, never trusted — the extension allow-list is what gates the upload.
+                    type: string
+                name:
+                    description: Display name. Used for listing and search.
+                    type: string
+                ocr_page_count:
+                    description: |
+                        Pages the parser flagged as needing OCR — the triage plan, decided
+                        before any page was parsed. The number that explains a run's duration.
+                    type: integer
+                page_parsed:
+                    description: |
+                        On this shape it is the document row's own counter, which counts page
+                        writes and can overshoot `total_page`. `GET /doc/{id}` returns
+                        `DocDetail`, where it is counted from the stored pages instead.
+                    type: integer
+                page_parsed_percentage:
+                    format: double
+                    type: number
+                parse_attempt:
+                    description: Increments when a parse is claimed. Reset to 0 on success.
+                    type: integer
+                parse_duration_ms:
+                    description: Derived from the timestamps, so it can never disagree with them.
+                    format: int64
+                    type: integer
+                parse_error:
+                    description: Reason the last run stopped. Empty when the document has never failed.
+                    type: string
+                parse_finished_at:
+                    format: date-time
+                    type: string
+                parse_started_at:
+                    format: date-time
+                    type: string
+                parse_state:
+                    $ref: '#/components/schemas/ParseState'
+                size_bytes:
+                    format: int64
+                    type: integer
+                tags:
+                    description: Resolved from the vocabulary on every read, so a renamed tag reads back renamed.
+                    items:
+                        $ref: '#/components/schemas/Taxonomy'
+                    type: array
+                total_page:
+                    description: Written before any page is parsed, so a percentage has a denominator from the first poll.
+                    type: integer
+                updated_at:
+                    format: date-time
+                    type: string
+            required:
+                - id
+                - filename
+                - name
+                - ext
+                - hashed
+                - size_bytes
+                - parse_state
+                - created_at
+                - updated_at
+            type: object
+        DocDetail:
+            allOf:
+                - $ref: '#/components/schemas/Doc'
+                - properties:
+                    ocr_page_parsed:
+                        description: |
+                            Stored pages that went through OCR. `ocr_page_count` beside it is the
+                            triage plan; a partially failed run is what makes the two differ.
+                        type: integer
+                    page_screenshot:
+                        description: |
+                            Pages whose rendered image has landed. It trails `page_parsed`:
+                            renders are produced by their own pool after a page is stored, and a
+                            document reaches FINISHED without waiting for them.
+                        type: integer
+                    page_screenshot_percentage:
+                        description: Capped at 100. Below 100 on a FINISHED document means renders are still arriving.
+                        format: double
+                        type: number
+                  type: object
+            description: |
+                A document whose progress is counted from its stored pages rather than read off
+                its own counter, so `page_parsed` and both percentages cannot exceed the page
+                count. Returned by `GET /doc/{id}` only — the list endpoint would pay one
+                aggregate per row.
+        Error:
+            description: Every error has this shape.
+            properties:
+                error:
+                    description: Stable machine-readable code — switch on this, not on the message.
+                    examples:
+                        - not_found
+                        - limit_too_large
+                        - unsupported_extension
+                    type: string
+                message:
+                    description: Human-readable detail. May change without notice.
+                    type: string
+            required:
+                - error
+                - message
+            type: object
+        OffsetMeta:
+            properties:
+                limit:
+                    type: integer
+                offset:
+                    type: integer
+                total:
+                    description: Rows matching the filter, ignoring pagination.
+                    type: integer
+            required:
+                - limit
+                - offset
+                - total
+            type: object
+        PageComplexity:
+            description: |
+                The parser's per-page measurements, recorded for every page of every
+                document. Only `needs_ocr` above changed how the page was parsed; these
+                explain the result afterwards.
+
+                Reading them: `text_coverage` near zero with `full_page_image` true is a
+                scan, and the fix is OCR. `is_garbled` true is a broken font encoding —
+                text came back, and it is nonsense; no amount of DPI or OCR helps. Those
+                two failures look identical in the extracted text and need opposite
+                responses, which is the reason this object is stored at all.
+            properties:
+                full_page_image:
+                    description: One image covers the page — the signature of a scanned document.
+                    type: boolean
+                has_substantial_images:
+                    type: boolean
+                image_block_count:
+                    type: integer
+                image_coverage:
+                    0–1.: null
+                    description: Fraction of the page covered by images
+                    type: number
+                is_garbled:
+                    description: Text was extracted but is nonsense, usually a broken font encoding.
+                    type: boolean
+                largest_image_coverage:
+                    0–1.: null
+                    description: Coverage of the single largest image
+                    type: number
+                page_area:
+                    description: The area the coverage fractions are taken against. They are meaningless without it.
+                    type: number
+                text_coverage:
+                    description: Fraction of `page_area` covered by text, 0–1.
+                    type: number
+                text_length:
+                    description: Characters the parser extracted.
+                    type: integer
+            type: object
+        Parse:
+            description: One page of a document. There is no per-page status — a row exists only once its page is parsed.
+            properties:
+                char_count:
+                    description: Length of `raw_txt`. Answers "was this page actually extracted?" without fetching the text.
+                    type: integer
+                complexity:
+                    $ref: '#/components/schemas/PageComplexity'
+                created_at:
+                    format: date-time
+                    type: string
+                docs_id:
+                    format: uuid
+                    type: string
+                duration_ms:
+                    description: This page's share of its batch.
+                    format: int64
+                    type: integer
+                id:
+                    format: uuid
+                    type: string
+                image_height:
+                    description: Render height in pixels at parse_dpi. Absent with no image.
+                    type: integer
+                image_mime:
+                    examples:
+                        - image/png
+                    type: string
+                image_url:
+                    description: Path to the page render. Absent when the page has no image.
+                    examples:
+                        - /doc/01a0…/page/id/01a0…/image
+                    type: string
+                image_width:
+                    description: Render width in pixels at parse_dpi. Absent with no image.
+                    type: integer
+                img_bytes:
+                    description: Size of the stored render. 0 when there is none.
+                    format: int64
+                    type: integer
+                needs_ocr:
+                    description: The parser's triage verdict for this page, recorded for every page of every document.
+                    type: boolean
+                ocr_reasons:
+                    description: |
+                        Why the page was flagged complex, straight from the parser. Treat as
+                        open-ended — new values appear over time.
+                    examples:
+                        - - scanned
+                        - - sparse-text
+                          - embedded-images
+                    items:
+                        type: string
+                    type: array
+                page:
+                    description: 1-based.
+                    type: integer
+                parse_dpi:
+                    description: DPI that produced this row. Empty text below ~120 DPI is a DPI problem, not a parse failure.
+                    type: integer
+                parse_finished_at:
+                    description: When that batch finished.
+                    format: date-time
+                    type: string
+                parse_started_at:
+                    description: |
+                        When the batch that produced this page started. `duration_ms` says how long,
+                        this says when — which is what makes pages-per-minute a query rather than an
+                        inference. Every page of one batch shares the window.
+                    format: date-time
+                    type: string
+                raw_md:
+                    description: |
+                        The same page as markdown — headings, tables and lists survive here
+                        where `raw_txt` flattens them. This is the field to read when the
+                        structure of the page matters.
+                    type: string
+                raw_txt:
+                    description: The page as flat text. Cheap to search and count.
+                    type: string
+                updated_at:
+                    format: date-time
+                    type: string
+            required:
+                - id
+                - docs_id
+                - page
+                - raw_txt
+                - raw_md
+                - needs_ocr
+                - char_count
+                - complexity
+                - created_at
+                - updated_at
+            type: object
+        ParseState:
+            description: |
+                `IDLE` is ambiguous on its own: check `parse_error` to tell a failed run
+                from one that never started.
+            enum:
+                - IDLE
+                - PARSING
+                - FINISHED
+            type: string
+        ParseStatus:
+            properties:
+                doc_id:
+                    format: uuid
+                    type: string
+                duration_ms:
+                    format: int64
+                    type: integer
+                error:
+                    description: Present when the last run failed.
+                    type: string
+                ocr_page_count:
+                    description: |
+                        The triage plan: how many pages were judged to need OCR, decided before
+                        any page was parsed. `ocr_page_parsed` is how many of them ended up
+                        stored.
+                    type: integer
+                ocr_page_parsed:
+                    description: Stored pages that went through OCR, counted from the pages themselves.
+                    type: integer
+                page_parsed:
+                    description: |
+                        Pages with a stored row. Counted, not accumulated, so it can never
+                        exceed `total_page`.
+                    type: integer
+                page_parsed_percentage:
+                    description: Capped at 100.
+                    format: double
+                    type: number
+                page_screenshot:
+                    description: |
+                        Pages whose rendered image has landed. It trails `page_parsed`: renders
+                        are produced by their own pool after a page is stored, and a document
+                        reaches FINISHED without waiting for them.
+                    type: integer
+                page_screenshot_percentage:
+                    description: Capped at 100. Below 100 on a FINISHED document means renders are still arriving.
+                    format: double
+                    type: number
+                parse_attempt:
+                    type: integer
+                parse_finished_at:
+                    format: date-time
+                    type: string
+                parse_started_at:
+                    format: date-time
+                    type: string
+                parse_state:
+                    $ref: '#/components/schemas/ParseState'
+                total_page:
+                    type: integer
+                updated_at:
+                    description: Moves once per completed batch — the liveness signal for a running parse.
+                    format: date-time
+                    type: string
+            required:
+                - doc_id
+                - total_page
+                - page_parsed
+                - page_parsed_percentage
+            type: object
+        StartResult:
+            properties:
+                accepted:
+                    type: boolean
+                doc_id:
+                    format: uuid
+                    type: string
+                parse_state:
+                    description: Present when accepted.
+                    type: string
+                reason:
+                    description: |
+                        Why this document was not accepted.
+                        `already_parsing` — poll, do not resubmit.
+                        `queue_full` — the worker queue is full; retry later.
+                    enum:
+                        - already_parsing
+                        - not_found
+                        - queue_full
+                    type: string
+            required:
+                - doc_id
+                - accepted
+            type: object
+        Stats:
+            properties:
+                documents:
+                    properties:
+                        by_state:
+                            additionalProperties:
+                                type: integer
+                            description: Live document count per parse state. Every state is present, including empty ones.
+                            type: object
+                        failed:
+                            description: Documents whose last run failed. They are IDLE, so `by_state` cannot show them.
+                            type: integer
+                        total:
+                            type: integer
+                        total_page:
+                            description: Pages the corpus would have if everything were parsed.
+                            type: integer
+                    required:
+                        - total
+                        - by_state
+                        - failed
+                        - total_page
+                    type: object
+                pages:
+                    properties:
+                        avg_duration_ms:
+                            format: double
+                            type: number
+                        ocr_pages:
+                            type: integer
+                        pages_per_minute:
+                            description: Throughput while the worker is busy, derived from the mean page duration.
+                            format: double
+                            type: number
+                        total:
+                            type: integer
+                        total_chars:
+                            format: int64
+                            type: integer
+                    required:
+                        - total
+                        - ocr_pages
+                        - avg_duration_ms
+                        - pages_per_minute
+                        - total_chars
+                    type: object
+                taxonomies:
+                    properties:
+                        categories:
+                            type: integer
+                        tags:
+                            type: integer
+                    required:
+                        - tags
+                        - categories
+                    type: object
+            required:
+                - documents
+                - pages
+                - taxonomies
+            type: object
+        Taxonomy:
+            description: |
+                One entry in the classification vocabulary. Documents reference these rows
+                rather than copying them, so a rename reaches every document that carries the
+                entry.
+            properties:
+                created_at:
+                    format: date-time
+                    type: string
+                id:
+                    format: uuid
+                    type: string
+                name:
+                    description: Display name.
+                    type: string
+                parent_id:
+                    description: Absent at the root.
+                    format: uuid
+                    type: string
+                path:
+                    description: |
+                        The chain of slugs from the root, and what callers address this entry by —
+                        in `tags=`, in `?tag=`, in `?category=` and as another entry's `parent`.
+                    examples:
+                        - kepegawaian/mutasi
+                    type: string
+                slug:
+                    description: One path segment, never a path. Lowercased, spaces become dashes.
+                    examples:
+                        - mutasi
+                    type: string
+                type:
+                    $ref: '#/components/schemas/TaxonomyType'
+                updated_at:
+                    format: date-time
+                    type: string
+                visibility:
+                    $ref: '#/components/schemas/Visibility'
+            type: object
+        TaxonomyType:
+            description: |
+                What kind of classification an entry is. `tag` is a flat label and a document
+                may carry many; `category` is where a document is filed and it has at most
+                one, enforced by the schema rather than by convention.
+
+                A `category` is unrelated to the object-storage prefix (`SASN_STORAGE_DEFAULT_DIR`), which chooses
+                where bytes are stored and cannot be changed afterwards.
+            enum:
+                - tag
+                - category
+            type: string
+        TaxonomyWrite:
+            description: |
+                Write shape of a taxonomy entry. On create, `type` is required, `slug` defaults
+                to the name and `visibility` to PUBLIC. On update, omitted fields are left
+                unchanged and `type`/`parent` are ignored.
+            properties:
+                name:
+                    examples:
+                        - Mutasi
+                    type: string
+                parent:
+                    description: Full path of the entry above, of the same type. Omit for a root.
+                    examples:
+                        - kepegawaian
+                    type: string
+                slug:
+                    examples:
+                        - mutasi
+                    type: string
+                type:
+                    $ref: '#/components/schemas/TaxonomyType'
+                visibility:
+                    $ref: '#/components/schemas/Visibility'
+            type: object
+        Upload:
+            allOf:
+                - $ref: '#/components/schemas/Doc'
+                - properties:
+                    parse:
+                        description: Present only when `auto_parse=true` was sent.
+                        properties:
+                            accepted:
+                                type: boolean
+                            reason:
+                                description: |
+                                    Why no parse started.
+                                    `not_idle` — the document is already parsing or already parsed.
+                                    `queue_full` — retry, or call `POST /doc/parse` later.
+                                    `parse_unavailable` — the host wired no parse starter.
+                                enum:
+                                    - already_parsing
+                                    - not_found
+                                    - queue_full
+                                    - not_idle
+                                    - parse_unavailable
+                                type: string
+                        required:
+                            - accepted
+                        type: object
+                  type: object
+            description: |
+                A document, plus — when `auto_parse` was asked for — what happened to the
+                parse. The document's fields are at the top level, so a caller that ignores
+                `parse` reads exactly the same shape as every other document response.
+        Visibility:
+            description: |
+                Who is shown the entry. `HIDDEN` keeps it out of the default listing; it says
+                nothing about the documents wearing it, which stay as visible as ever.
+            enum:
+                - PUBLIC
+                - HIDDEN
+            type: string
