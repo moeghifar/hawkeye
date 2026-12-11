@@ -1,6 +1,6 @@
 # Hardened image for hawkeye. Build: docker build --build-arg APP_VERSION=$(git describe --tags --always) -t hawkeye .
 # Base images are pinned by digest; bump them deliberately (Dependabot watches them).
-FROM cgr.dev/chainguard/go:latest@sha256:e88610edf0ce96b931e3450fa32efeac744e07add006ed79f3c299de11a28e8d AS builder
+FROM cgr.dev/chainguard/go:latest@sha256:3995eafeb45a378b274a6ef9821751f1059f1b2d09666b7ad9f3a1f7b54671d2 AS builder
 
 WORKDIR /workdir
 
