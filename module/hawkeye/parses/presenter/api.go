@@ -7,12 +7,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/moeghifar/hawkeye/lib/httpsrv"
 	"github.com/moeghifar/hawkeye/lib/paginate"
 	document "github.com/moeghifar/hawkeye/module/hawkeye/docs/usecase/document"
 	"github.com/moeghifar/hawkeye/module/hawkeye/parses/entity"
 	parseuc "github.com/moeghifar/hawkeye/module/hawkeye/parses/usecase/parse"
-	"github.com/gofiber/fiber/v3"
 )
 
 // maxDocIDs bounds one batch. An unbounded list is an unbounded enqueue.

@@ -3,8 +3,8 @@ package presenter
 import (
 	"context"
 
-	"github.com/moeghifar/hawkeye/module/hawkeye/docs/usecase"
 	"github.com/gofiber/fiber/v3"
+	"github.com/moeghifar/hawkeye/module/hawkeye/docs/usecase"
 )
 
 // ParseStarter queues a freshly uploaded document, for `auto_parse=true`.

@@ -1,33 +1,36 @@
-# Build. CGO stays off: every dependency is pure Go, so the binary is static and
-# the runtime image needs no libc beyond what distroless provides.
-FROM golang:1.26-alpine AS build
+# Hardened image for hawkeye. Build: docker build --build-arg APP_VERSION=$(git describe --tags --always) -t hawkeye .
+# Base images are pinned by digest; bump them deliberately (Dependabot watches them).
+FROM cgr.dev/chainguard/go:latest@sha256:e88610edf0ce96b931e3450fa32efeac744e07add006ed79f3c299de11a28e8d AS builder
 
-WORKDIR /src
+WORKDIR /workdir
 
-# Dependencies first, so a source-only change does not re-download the module
-# cache.
 COPY go.mod go.sum ./
-RUN go mod download
+RUN go mod download && go mod verify
 
 COPY . .
-
+ARG APP_VERSION=dev
 # libgo_envy_slim drops .env/godotenv support: in a container the environment
 # is supplied by the orchestrator, and reading a stray .env would be a surprise.
-ARG VERSION=dev
-RUN CGO_ENABLED=0 go build \
-	-tags libgo_envy_slim \
-	-ldflags "-s -w -X main.AppVersion=${VERSION}" \
-	-o /out/hawkeye .
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -tags libgo_envy_slim \
+	-ldflags="-s -w -X main.AppVersion=${APP_VERSION}" -o /app .
 
-FROM gcr.io/distroless/static-debian12:nonroot
+# --- Runtime: no shell, no package manager, only the static binary ---
+FROM cgr.dev/chainguard/static:latest@sha256:9616212efb30553fb3426d2ce6dc82ff0c0199b209052683a76401331b654b80
 
-WORKDIR /app
-COPY --from=build /out/hawkeye /app/hawkeye
+COPY --from=builder /app /app
+
+# Numeric so Kubernetes runAsNonRoot can verify it.
+USER 65532:65532
+
+ENV APP_ENV=production APP_PORT=8080
 
 # Only meaningful for SASN_STORAGE_TYPE=local; an s3 deployment never writes here.
-VOLUME ["/app/storage"]
+VOLUME ["/storage"]
 EXPOSE 8080
 
-USER nonroot:nonroot
-ENTRYPOINT ["/app/hawkeye"]
+# No shell or curl here to run a probe; probe from the orchestrator.
+HEALTHCHECK NONE
+
+# Secrets (DB DSN, S3 keys) must come from the runtime, never the image.
+ENTRYPOINT ["/app"]
 CMD ["serve"]

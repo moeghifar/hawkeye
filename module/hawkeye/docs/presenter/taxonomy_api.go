@@ -4,11 +4,11 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/moeghifar/hawkeye/module/hawkeye/docs/entity"
 	taxrepo "github.com/moeghifar/hawkeye/module/hawkeye/docs/repository/taxonomy"
 	taxsvc "github.com/moeghifar/hawkeye/module/hawkeye/docs/service/taxonomy"
 	"github.com/moeghifar/hawkeye/module/hawkeye/docs/usecase/taxonomy"
-	"github.com/gofiber/fiber/v3"
 )
 
 type taxonomyAPI struct {

@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/moeghifar/hawkeye/lib/paginate"
 	"github.com/moeghifar/hawkeye/module/hawkeye/docs/entity"
 	docrepo "github.com/moeghifar/hawkeye/module/hawkeye/docs/repository/doc"
 	"github.com/moeghifar/hawkeye/module/hawkeye/docs/repository/object"
 	taxrepo "github.com/moeghifar/hawkeye/module/hawkeye/docs/repository/taxonomy"
 	taxsvc "github.com/moeghifar/hawkeye/module/hawkeye/docs/service/taxonomy"
-	"github.com/google/uuid"
 )
 
 // Options are the upload rules this service enforces.

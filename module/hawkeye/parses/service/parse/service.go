@@ -9,11 +9,11 @@ import (
 	"path"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/moeghifar/hawkeye/lib/paginate"
 	"github.com/moeghifar/hawkeye/module/hawkeye/parses/entity"
 	"github.com/moeghifar/hawkeye/module/hawkeye/parses/repository/object"
 	parserepo "github.com/moeghifar/hawkeye/module/hawkeye/parses/repository/parse"
-	"github.com/google/uuid"
 )
 
 type service struct {

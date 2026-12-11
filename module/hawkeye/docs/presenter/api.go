@@ -6,13 +6,13 @@ import (
 	"mime/multipart"
 	"strings"
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/moeghifar/hawkeye/lib/httpsrv"
 	"github.com/moeghifar/hawkeye/lib/paginate"
 	"github.com/moeghifar/hawkeye/module/hawkeye/docs/entity"
 	docrepo "github.com/moeghifar/hawkeye/module/hawkeye/docs/repository/doc"
 	docsvc "github.com/moeghifar/hawkeye/module/hawkeye/docs/service/doc"
 	"github.com/moeghifar/hawkeye/module/hawkeye/docs/usecase/document"
-	"github.com/gofiber/fiber/v3"
 )
 
 type api struct {

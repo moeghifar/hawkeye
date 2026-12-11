@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/moeghifar/hawkeye/module/hawkeye/docs/entity"
 	taxrepo "github.com/moeghifar/hawkeye/module/hawkeye/docs/repository/taxonomy"
-	"github.com/google/uuid"
 )
 
 // DefaultTagPath is the tag an upload gets when it names none. The row is seeded

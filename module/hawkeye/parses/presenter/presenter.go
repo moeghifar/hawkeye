@@ -1,9 +1,9 @@
 package presenter
 
 import (
+	"github.com/gofiber/fiber/v3"
 	document "github.com/moeghifar/hawkeye/module/hawkeye/docs/usecase/document"
 	"github.com/moeghifar/hawkeye/module/hawkeye/parses/usecase"
-	"github.com/gofiber/fiber/v3"
 )
 
 // Register mounts the /parse routes onto the shared app. The docs usecase comes
