@@ -1,45 +1,145 @@
+# The full stack: hawkeye + its own resources (postgres, garage) + optionally
+# the parser it calls (liteparse).
+#
+# ── Which parser? Two modes, switched entirely from .env ──────────────────────
+#
+#   Local sidecar (default):   COMPOSE_PROFILES=local-parser
+#                              HAWKEYE_LITEPARSE_URL unset
+#
+#   Already-deployed parser:   COMPOSE_PROFILES=            (empty)
+#                              HAWKEYE_LITEPARSE_URL=https://your-liteparse-host
+#
+# The sidecar sits behind the `local-parser` profile, so the second mode simply
+# never starts it. Nothing else in the file changes between them.
+#
+# ⚠️ NO OCR SIDECAR in the local mode. PaddleOCR is out for now — a ~3.8 GB build
+# and the slowest part of a cold start. Consequence: liteparse falls back to
+# bundled Tesseract, which downloads language data from GitHub at parse time and
+# 500s without egress, so scanned pages will not parse. Digital PDFs are fine.
+# A deployed liteparse usually brings its own OCR, which is the easiest fix.
+#
+# Bring it up:
+#
+#   docker compose up -d
+#   ./infra/garage/garage-init.sh          # layout, bucket and the dev key
+#
+# Migrations run on boot (FF_RUN_MIGRATION), so there is no separate step; the
+# one-shot below is still here for a deployment that turns that flag off.
+# The Garage image is FROM scratch and has no shell, so the init step is a
+# host-side script driving `docker compose exec` rather than a service here.
+# See docs/03_running_the_stack.md.
+# The parser's containers live with the rest of its integration, so swapping or
+# adding one touches a single directory (AGENTS.md, Sidecars).
+include:
+  - integrations/liteparse/compose.yaml
+
 services:
-  hawkeye-liteparse:
-    container_name: hawkeye-liteparse
-    image: ghcr.io/run-llama/liteparse-server:main@sha256:fdc2a40d68a0e38c0bc9c304e8ef534ad03cd62abf83a18f454b0fa4ba217ac4
+  hawkeye:
+    container_name: hawkeye
+    build:
+      context: .
+      args:
+        VERSION: ${HAWKEYE_VERSION:-dev}
     ports:
-      - "5707:5707"
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - "require('net').connect(5707,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 30s
+      - "8080:8080"
+    environment:
+      APP_ENV: docker
+      SASN_DB_DSN: postgres://hawkeye:hawkeye@hawkeye-postgres:5432/hawkeye?sslmode=disable
+
+      SASN_STORAGE_TYPE: s3
+      SASN_S3_BUCKET: hawkeye
+      SASN_S3_ENDPOINT: http://hawkeye-garage:3900
+      SASN_S3_REGION: garage
+      # The fixed dev key garage-init.sh imports. It cannot be created before
+      # garage is up, so hawkeye boots and fails its first upload until the
+      # script has run once.
+      SASN_S3_ACCESS_KEY: ${SASN_S3_ACCESS_KEY:-GK0000000000000000000000de}
+      SASN_S3_SECRET_KEY: ${SASN_S3_SECRET_KEY:-0000000000000000000000000000000000000000000000000000000000000002}
+      # Garage has no per-bucket DNS.
+      SASN_S3_PATH_STYLE: "true"
+
+      # Which parser to use. Defaults to the local sidecar; set
+      # HAWKEYE_LITEPARSE_URL in .env to point at one you already run, and the
+      # sidecar never starts (it is behind the `local-parser` profile).
+      HAWKEYE_LITEPARSE_URL: ${HAWKEYE_LITEPARSE_URL:-http://hawkeye-liteparse:5707}
+      # Dialled by liteparse, not by hawkeye, so it must resolve on *liteparse's*
+      # network. Leave empty against a deployed liteparse — it knows its own OCR
+      # server, and an address it cannot reach hangs the request for ~134s.
+      HAWKEYE_LITEPARSE_OCR_SERVER_URL: ${HAWKEYE_LITEPARSE_OCR_SERVER_URL:-}
     depends_on:
-      hawkeye-paddleocr:
+      hawkeye-postgres:
         condition: service_healthy
+      hawkeye-garage:
+        condition: service_healthy
+      hawkeye-liteparse:
+        condition: service_healthy
+        # Absent when using a deployed parser. required:false makes the
+        # dependency ordering-only, instead of a hard reference that fails the
+        # whole file when the profile is off.
+        required: false
+    healthcheck:
+      test: ["CMD", "/app/hawkeye", "version"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     restart: unless-stopped
 
-  hawkeye-paddleocr:
-    container_name: hawkeye-paddleocr
+  # One-shot: applies migrations, then exits. Only needed where
+  # FF_RUN_MIGRATION is turned off — otherwise `serve` applies them itself.
+  hawkeye-migrate:
+    container_name: hawkeye-migrate
     build:
-      context: https://github.com/run-llama/liteparse.git#main:ocr/paddleocr
-    ports:
-      - "8829:8829"
+      context: .
+    command: ["db", "up"]
     environment:
-      PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT: "False"
+      SASN_DB_DSN: postgres://hawkeye:hawkeye@hawkeye-postgres:5432/hawkeye?sslmode=disable
+    depends_on:
+      hawkeye-postgres:
+        condition: service_healthy
+    restart: "no"
+    profiles: ["tools"]
+
+  hawkeye-postgres:
+    container_name: hawkeye-postgres
+    image: postgres:17-alpine@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
+    environment:
+      POSTGRES_USER: hawkeye
+      POSTGRES_PASSWORD: hawkeye
+      POSTGRES_DB: hawkeye
+    ports:
+      - "5432:5432"
     volumes:
-      - paddle-models:/root/.paddlex
+      - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test:
-        - CMD
-        - python3
-        - -c
-        - "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8829/health',timeout=3)"
+      test: ["CMD-SHELL", "pg_isready -U hawkeye -d hawkeye"]
       interval: 10s
       timeout: 5s
-      retries: 30
-      start_period: 60s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  # Garage is the open-source S3 gateway. 3900 is the S3 API; 3903 is the admin
+  # API used by infra/garage/garage-init.sh.
+  hawkeye-garage:
+    container_name: hawkeye-garage
+    image: dxflrs/garage:v2.1.0
+    ports:
+      - "3900:3900"
+      - "3903:3903"
+    volumes:
+      - ./infra/garage/garage.toml:/etc/garage.toml:ro
+      - garage-meta:/var/lib/garage/meta
+      - garage-data:/var/lib/garage/data
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
     restart: unless-stopped
 
 volumes:
-  paddle-models:
+  postgres-data:
+  garage-meta:
+  garage-data:

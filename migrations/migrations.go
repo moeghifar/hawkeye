@@ -1,6 +1,9 @@
-// Package migrations applies versioned SQL migrations. Files live in a
-// per-driver directory so each dialect keeps its own DDL while the logical
-// schema stays identical across sqlite and postgres.
+// Package migrations holds the embedded bun SQL migrations for the primary
+// Postgres store — every module's schema, one version table.
+//
+// They run from `db up`, and from `serve` when FF_RUN_MIGRATION is on (it is by
+// default). Both paths go through Up, so there is one order of application no
+// matter which one a deployment uses.
 package migrations
 
 import (
@@ -8,139 +11,71 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
-	"sort"
-	"strings"
-	"time"
+	"sync"
 
-	"github.com/jmoiron/sqlx"
+	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/migrate"
 )
 
-//go:embed sqlite/*.sql postgres/*.sql
-var files embed.FS
+//go:embed sql/*.sql
+var sqlFS embed.FS
 
-const createVersionTable = `
-CREATE TABLE IF NOT EXISTS schema_migrations (
-	version    TEXT PRIMARY KEY,
-	applied_at TIMESTAMP NOT NULL
-)`
-
-// Up applies every migration not yet recorded, in filename order.
-func Up(ctx context.Context, db *sqlx.DB, driver string) error {
-	if _, err := db.ExecContext(ctx, createVersionTable); err != nil {
-		return fmt.Errorf("create schema_migrations: %w", err)
+var discover = sync.OnceValues(func() (*migrate.Migrations, error) {
+	sub, err := fs.Sub(sqlFS, "sql")
+	if err != nil {
+		return nil, fmt.Errorf("migrations: open embedded fs: %w", err)
 	}
+	m := migrate.NewMigrations()
+	if err := m.Discover(sub); err != nil {
+		return nil, fmt.Errorf("migrations: discover: %w", err)
+	}
+	return m, nil
+})
 
-	applied, err := appliedVersions(ctx, db)
+func Up(ctx context.Context, db *bun.DB) error {
+	m, err := migrator(ctx, db)
 	if err != nil {
 		return err
 	}
+	if _, err := m.Migrate(ctx); err != nil {
+		return fmt.Errorf("migrations: migrate: %w", err)
+	}
+	return nil
+}
 
-	entries, err := fs.ReadDir(files, driver)
+func Rollback(ctx context.Context, db *bun.DB) error {
+	m, err := migrator(ctx, db)
 	if err != nil {
-		return fmt.Errorf("read migrations for driver %q: %w", driver, err)
+		return err
 	}
-
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
-			names = append(names, e.Name())
-		}
+	if _, err := m.Rollback(ctx); err != nil {
+		return fmt.Errorf("migrations: rollback: %w", err)
 	}
-	sort.Strings(names)
-
-	for _, name := range names {
-		version := strings.TrimSuffix(name, ".sql")
-		if applied[version] {
-			continue
-		}
-
-		body, err := files.ReadFile(filepath.Join(driver, name))
-		if err != nil {
-			return fmt.Errorf("read migration %s: %w", name, err)
-		}
-
-		if err := applyOne(ctx, db, version, string(body)); err != nil {
-			return err
-		}
-	}
-
 	return nil
 }
 
-// applyOne runs a migration and records it in the same transaction, so a
-// failure halfway leaves nothing behind.
-func applyOne(ctx context.Context, db *sqlx.DB, version, body string) error {
-	tx, err := db.BeginTxx(ctx, nil)
+// Create scaffolds a transactional up/down pair under migrations/sql.
+func Create(ctx context.Context, name string) ([]string, error) {
+	reg := migrate.NewMigrations(migrate.WithMigrationsDirectory("migrations/sql"))
+	files, err := migrate.NewMigrator(nil, reg).CreateTxSQLMigrations(ctx, name)
 	if err != nil {
-		return fmt.Errorf("begin migration %s: %w", version, err)
+		return nil, fmt.Errorf("migrations: create: %w", err)
 	}
-	defer tx.Rollback()
-
-	// pgx's extended protocol refuses multi-statement Exec, so each statement
-	// goes over the wire on its own.
-	for _, stmt := range splitStatements(body) {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("apply migration %s: %w", version, err)
-		}
+	paths := make([]string, len(files))
+	for i, f := range files {
+		paths[i] = f.Path
 	}
-
-	stmt := tx.Rebind(`INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`)
-	if _, err := tx.ExecContext(ctx, stmt, version, time.Now().UTC()); err != nil {
-		return fmt.Errorf("record migration %s: %w", version, err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit migration %s: %w", version, err)
-	}
-	return nil
+	return paths, nil
 }
 
-// splitStatements breaks a migration body on semicolons, dropping comment-only
-// and empty fragments. Migration SQL must therefore not contain a semicolon
-// inside a string literal.
-func splitStatements(body string) []string {
-	parts := strings.Split(body, ";")
-	out := make([]string, 0, len(parts))
-
-	for _, part := range parts {
-		var kept []string
-		for _, line := range strings.Split(part, "\n") {
-			if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "--") {
-				kept = append(kept, line)
-			}
-		}
-		if len(kept) > 0 {
-			out = append(out, strings.Join(kept, "\n"))
-		}
+func migrator(ctx context.Context, db *bun.DB) (*migrate.Migrator, error) {
+	reg, err := discover()
+	if err != nil {
+		return nil, err
 	}
-	return out
-}
-
-func appliedVersions(ctx context.Context, db *sqlx.DB) (map[string]bool, error) {
-	var versions []string
-	if err := db.SelectContext(ctx, &versions, `SELECT version FROM schema_migrations`); err != nil {
-		return nil, fmt.Errorf("read applied migrations: %w", err)
+	m := migrate.NewMigrator(db, reg)
+	if err := m.Init(ctx); err != nil {
+		return nil, fmt.Errorf("migrations: init: %w", err)
 	}
-
-	applied := make(map[string]bool, len(versions))
-	for _, v := range versions {
-		applied[v] = true
-	}
-	return applied, nil
-}
-
-// Create scaffolds an empty migration file for both drivers.
-func Create(ctx context.Context, name string) error {
-	stamp := time.Now().UTC().Format("20060102150405")
-
-	for _, driver := range []string{"sqlite", "postgres"} {
-		path := filepath.Join("migrations", driver, fmt.Sprintf("%s_%s.sql", stamp, name))
-		if err := os.WriteFile(path, []byte("-- "+name+" ("+driver+")\n"), 0o644); err != nil {
-			return fmt.Errorf("write %s: %w", path, err)
-		}
-		fmt.Println("created", path)
-	}
-	return nil
+	return m, nil
 }
